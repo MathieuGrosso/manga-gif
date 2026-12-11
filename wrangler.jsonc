@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "manga-gif",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/admin/*", "/jobs/*"]
+  },
+  "kv_namespaces": [{ "binding": "KV", "id": "28b35febe6ed493298750f520dee97a7" }],
+  "vars": { "MAX_PER_DAY": "40", "PUBLIC": "false" },
+  "observability": { "enabled": true }
+}

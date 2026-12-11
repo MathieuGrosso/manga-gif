@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manga GIF</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #fcecd2;
+    --ink: #16130f;
+    --red: #d8321f;
+    --muted: #6d6252;
+    --card: #fffaf0;
+    --line: 3px solid var(--ink);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    min-height: 100vh;
+    background: var(--paper);
+    background-image: radial-gradient(rgba(22, 19, 15, 0.13) 1.2px, transparent 1.3px);
+    background-size: 9px 9px;
+    color: var(--ink);
+    font-family: "Zen Kaku Gothic New", system-ui, sans-serif;
+    font-size: 17px;
+    line-height: 1.45;
+  }
+  main { max-width: 980px; margin: 0 auto; padding: 36px 20px 64px; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 26px; }
+  h1 {
+    font-family: "Dela Gothic One", sans-serif;
+    font-weight: 400;
+    font-size: clamp(44px, 9vw, 92px);
+    line-height: 0.9;
+    margin: 0;
+    letter-spacing: -0.02em;
+  }
+  h1 span { color: var(--red); }
+  .tag { max-width: 300px; margin: 0; color: var(--muted); font-weight: 500; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .panel { background: var(--card); border: var(--line); box-shadow: 7px 7px 0 var(--ink); padding: 18px; min-width: 0; }
+  h2 { font-family: "Dela Gothic One", sans-serif; font-weight: 400; font-size: 15px; letter-spacing: 0.08em; margin: 0 0 14px; }
+
+  .stage { position: relative; aspect-ratio: 1; border: var(--line); background: var(--paper); overflow: hidden; display: grid; place-items: center; }
+  .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: var(--paper); }
+  .stage.busy::after {
+    content: "";
+    position: absolute;
+    inset: -30%;
+    background: repeating-conic-gradient(from 0deg at 50% 50%, rgba(22, 19, 15, 0.15) 0deg 2deg, transparent 2deg 9deg);
+    animation: spin 16s linear infinite;
+    pointer-events: none;
+  }
+  .stage.busy img.dim { filter: grayscale(1) contrast(1.1); opacity: 0.55; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .stage.busy::after { animation: none; } }
+
+  .drop { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; cursor: pointer; border: 3px dashed var(--ink); margin: 14px; }
+  .drop.over { background: #ffd9a8; }
+  .drop strong { display: block; font-family: "Dela Gothic One", sans-serif; font-weight: 400; font-size: 24px; line-height: 1.15; }
+  .drop small { display: block; color: var(--muted); margin-top: 10px; font-size: 15px; }
+  .drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+  .badge { position: absolute; left: 12px; bottom: 12px; z-index: 2; background: var(--ink); color: var(--paper); padding: 6px 10px; font-weight: 700; font-size: 14px; }
+  .bar { height: 14px; border: var(--line); background: var(--paper); margin-top: 14px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--red); transition: width 1s linear; }
+  .eta { display: flex; justify-content: space-between; color: var(--muted); font-size: 14px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+
+  button, .btn {
+    font-family: "Dela Gothic One", sans-serif;
+    font-size: 16px;
+    border: var(--line);
+    background: var(--red);
+    color: #fff;
+    padding: 12px 16px;
+    cursor: pointer;
+    box-shadow: 4px 4px 0 var(--ink);
+    text-decoration: none;
+    display: inline-block;
+  }
+  button:active, .btn:active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 var(--ink); }
+  button.ghost, .btn.ghost { background: var(--card); color: var(--ink); }
+  button:focus-visible, .btn:focus-visible, input:focus-visible { outline: 3px solid var(--red); outline-offset: 3px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+
+  ol.how { margin: 0; padding: 0; list-style: none; display: grid; gap: 12px; counter-reset: n; }
+  ol.how li { counter-increment: n; display: grid; grid-template-columns: 34px 1fr; gap: 10px; align-items: start; }
+  ol.how li::before { content: counter(n); font-family: "Dela Gothic One", sans-serif; background: var(--ink); color: var(--paper); width: 34px; height: 34px; display: grid; place-items: center; }
+  ol.steps { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+  ol.steps li { display: flex; gap: 10px; align-items: baseline; color: var(--muted); }
+  ol.steps li::before { content: "○"; font-weight: 700; }
+  ol.steps li.on { color: var(--ink); font-weight: 700; }
+  ol.steps li.on::before { content: "▶"; color: var(--red); }
+  ol.steps li.ok { color: var(--ink); }
+  ol.steps li.ok::before { content: "●"; }
+
+  .choice { margin-top: 16px; border: var(--line); background: var(--ink); color: var(--paper); padding: 14px 16px; }
+  .choice .label { font-size: 13px; letter-spacing: 0.08em; opacity: 0.7; font-weight: 700; }
+  .choice .who { font-family: "Dela Gothic One", sans-serif; font-size: 22px; line-height: 1.15; margin-top: 4px; }
+  .choice .tech { color: #ffb38a; font-weight: 700; margin-top: 6px; }
+  .choice .why { margin-top: 6px; font-size: 15px; opacity: 0.85; }
+  .note { margin-top: 16px; border: var(--line); background: #ffe1dc; padding: 12px 14px; font-weight: 500; }
+  .note.info { background: #fff1c9; }
+  .hint { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
+  .code { display: flex; gap: 10px; margin-top: 12px; }
+  .code input { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border: var(--line); background: #fff; }
+
+  .history { margin-top: 30px; }
+  .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; }
+  .strip a { display: block; border: var(--line); background: var(--paper); box-shadow: 4px 4px 0 var(--ink); aspect-ratio: 1; overflow: hidden; }
+  .strip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>MANGA<br><span>GIF</span></h1>
+    <p class="tag">Donne une photo. L'app choisit le manga et le pouvoir qui vont à la personne, puis l'anime.</p>
+  </header>
+
+  <div class="grid">
+    <section class="panel">
+      <div class="stage" id="stage">
+        <label class="drop" id="drop">
+          <div>
+            <strong>Dépose une photo</strong>
+            <small>ou clique pour en choisir une · tu peux aussi la coller (Ctrl+V)</small>
+          </div>
+          <input type="file" id="file" accept="image/jpeg,image/png,image/webp" aria-label="Choisir une photo">
+        </label>
+        <img id="view" alt="" hidden>
+        <div class="badge" id="badge" hidden></div>
+      </div>
+      <div id="progress" hidden>
+        <div class="bar" role="progressbar" aria-label="Avancement" aria-valuemin="0" aria-valuemax="100"><i id="fill"></i></div>
+        <div class="eta"><span id="elapsed"></span><span id="remaining"></span></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-live="polite">
+      <div id="paneIdle">
+        <h2>COMMENT ÇA MARCHE</h2>
+        <ol class="how">
+          <li>Dépose un portrait net, de face. La génération démarre toute seule.</li>
+          <li>L'app regarde la personne et choisit son manga et son pouvoir.</li>
+          <li>En 2 à 4 minutes, tu récupères un GIF à télécharger.</li>
+        </ol>
+        <div id="codeBox" hidden>
+          <p class="hint">Cette app demande un code d'accès. Il est gardé sur cet appareil.</p>
+          <form class="code" id="codeForm">
+            <input type="password" id="code" placeholder="Code d'accès" autocomplete="off" aria-label="Code d'accès">
+            <button class="ghost" type="submit">OK</button>
+          </form>
+        </div>
+        <div class="note info" id="notConnected" hidden>L'app n'est pas encore reliée à Higgsfield. Son propriétaire doit ouvrir <code>/admin/connect</code>.</div>
+      </div>
+
+      <div id="paneRun" hidden>
+        <h2 id="runTitle">EN COURS</h2>
+        <ol class="steps" id="steps">
+          <li data-step="analyse">Lecture de la photo et choix du pouvoir</li>
+          <li data-step="portrait">Dessin du portrait manga</li>
+          <li data-step="gif">Animation de la technique</li>
+        </ol>
+        <div class="choice" id="choice" hidden>
+          <div class="label">POUVOIR CHOISI</div>
+          <div class="who" id="who"></div>
+          <div class="tech" id="tech"></div>
+          <div class="why" id="why"></div>
+        </div>
+        <p class="hint" id="stay">Tu peux changer d'onglet, la génération continue et reprend ici.</p>
+        <div class="row" id="actions" hidden>
+          <a class="btn" id="dl" download>Télécharger</a>
+          <button class="ghost" id="again">Autre pouvoir</button>
+          <button class="ghost" id="newPhoto">Autre photo</button>
+        </div>
+      </div>
+
+      <div class="note" id="err" hidden></div>
+      <div class="row" id="errActions" hidden>
+        <button id="retry">Réessayer</button>
+        <button class="ghost" id="errNew">Autre photo</button>
+      </div>
+    </section>
+  </div>
+
+  <section class="history" id="history" hidden>
+    <h2>TES GIF</h2>
+    <div class="strip" id="strip"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id)
+const ORDER = ["analyse", "portrait", "gif", "done"]
+const EXPECTED_SECONDS = 170
+const store = {
+  get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch { return fallback } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)) } catch {} },
+  del(key) { try { localStorage.removeItem(key) } catch {} },
+}
+
+let config = { needsCode: false, connected: true }
+let photo = null
+let photoUrl = null
+let jobId = null
+let polling = false
+let ticker = null
+let startedAt = 0
+
+function show(pane) {
+  $("paneIdle").hidden = pane !== "idle"
+  $("paneRun").hidden = pane === "idle"
+  $("drop").hidden = pane !== "idle"
+  $("progress").hidden = pane !== "run"
+  $("err").hidden = true
+  $("errActions").hidden = true
+}
+
+function fail(message, canRetry) {
+  stopClock()
+  $("stage").classList.remove("busy")
+  $("badge").hidden = true
+  $("progress").hidden = true
+  $("stay").hidden = true
+  $("err").textContent = message
+  $("err").hidden = false
+  $("errActions").hidden = false
+  $("retry").hidden = !canRetry || !photo
+  document.title = "Manga GIF"
+}
+
+function stopClock() {
+  clearInterval(ticker)
+  ticker = null
+}
+
+function tick() {
+  const s = Math.round((Date.now() - startedAt) / 1000)
+  const pct = Math.min(96, Math.round((s / EXPECTED_SECONDS) * 100))
+  $("fill").style.width = pct + "%"
+  $("fill").parentElement.setAttribute("aria-valuenow", pct)
+  $("elapsed").textContent = `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`
+  const left = EXPECTED_SECONDS - s
+  $("remaining").textContent = left > 20 ? `encore environ ${Math.ceil(left / 60)} min` : "presque fini"
+}
+
+function setView(src, dim) {
+  const view = $("view")
+  if (!view.src.endsWith(src)) view.src = src
+  view.classList.toggle("dim", Boolean(dim))
+  view.hidden = false
+}
+
+function render(s) {
+  const at = ORDER.indexOf(s.step)
+  for (const li of $("steps").children) {
+    const i = ORDER.indexOf(li.dataset.step)
+    li.className = i < at ? "ok" : i === at && s.state === "running" ? "on" : ""
+  }
+  if (s.choice) {
+    $("who").textContent = [s.choice.personnage, s.choice.manga].filter(Boolean).join(" · ")
+    $("tech").textContent = s.choice.technique || ""
+    $("why").textContent = s.choice.pourquoi || ""
+    $("choice").hidden = false
+  }
+  if (s.gif) setView(s.gif)
+  else if (s.portrait) setView(s.portrait)
+  $("badge").textContent = s.step === "gif" ? "Portrait prêt, animation en cours" : "Création en cours"
+
+  if (s.state === "done") {
+    stopClock()
+    store.del("mg.active")
+    $("stage").classList.remove("busy")
+    $("badge").hidden = true
+    $("progress").hidden = true
+    $("stay").hidden = true
+    $("runTitle").textContent = "C'EST PRÊT"
+    $("dl").href = s.gif + "?dl=1"
+    $("again").hidden = !photo
+    $("actions").hidden = false
+    document.title = "✓ Manga GIF prêt"
+    remember(s)
+  } else if (s.state === "error") {
+    store.del("mg.active")
+    fail(s.error || "La génération a échoué.", true)
+  }
+}
+
+async function pollLoop(id) {
+  if (polling) return
+  polling = true
+  let misses = 0
+  while (jobId === id) {
+    await new Promise((r) => setTimeout(r, 2500))
+    if (jobId !== id) break
+    try {
+      const res = await fetch(`/api/jobs/${id}`)
+      if (res.status === 404) { store.del("mg.active"); fail("Cette génération n'existe plus.", true); break }
+      const s = await res.json()
+      misses = 0
+      render(s)
+      if (s.state !== "running") break
+    } catch {
+      if (++misses > 8) { fail("Connexion perdue. Recharge la page pour reprendre.", false); break }
+    }
+  }
+  polling = false
+}
+
+function begin(startMs) {
+  show("run")
+  $("runTitle").textContent = "EN COURS"
+  $("choice").hidden = true
+  $("actions").hidden = true
+  $("stay").hidden = false
+  $("badge").hidden = false
+  $("badge").textContent = "Lecture de la photo"
+  $("stage").classList.add("busy")
+  startedAt = startMs
+  stopClock()
+  tick()
+  ticker = setInterval(tick, 1000)
+  document.title = "… Manga GIF"
+  for (const li of $("steps").children) li.className = li.dataset.step === "analyse" ? "on" : ""
+}
+
+async function launch() {
+  if (!photo) return
+  if (config.needsCode && !store.get("mg.code")) { askCode(); return }
+  jobId = null
+  begin(Date.now())
+  setView(photoUrl, true)
+  try {
+    const headers = { "Content-Type": photo.type }
+    if (config.needsCode) headers["X-Access-Code"] = store.get("mg.code", "")
+    const res = await fetch("/api/jobs", { method: "POST", headers, body: photo })
+    const s = await res.json()
+    if (res.status === 401) { store.del("mg.code"); reset(); askCode("Code incorrect, réessaie."); return }
+    if (!res.ok) throw new Error(s.error)
+    jobId = s.id
+    store.set("mg.active", { id: s.id, startedAt })
+    render(s)
+    pollLoop(s.id)
+  } catch (e) {
+    fail(e.message || "Le serveur ne répond pas.", true)
+  }
+}
+
+function askCode(message) {
+  show("idle")
+  $("codeBox").hidden = false
+  $("code").focus()
+  if (message) { $("err").textContent = message; $("err").hidden = false }
+}
+
+function reset() {
+  jobId = null
+  stopClock()
+  $("stage").classList.remove("busy")
+  $("view").hidden = true
+  $("view").removeAttribute("src")
+  $("badge").hidden = true
+  $("file").value = ""
+  document.title = "Manga GIF"
+  show("idle")
+  $("codeBox").hidden = !(config.needsCode && !store.get("mg.code"))
+  $("notConnected").hidden = config.connected
+}
+
+async function shrink(file) {
+  const bitmap = await createImageBitmap(file)
+  const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height))
+  const canvas = document.createElement("canvas")
+  canvas.width = Math.round(bitmap.width * scale)
+  canvas.height = Math.round(bitmap.height * scale)
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9))
+}
+
+async function takePhoto(file) {
+  if (!file || !file.type.startsWith("image/")) {
+    $("err").textContent = "Ce fichier n'est pas une image."
+    $("err").hidden = false
+    return
+  }
+  try {
+    photo = await shrink(file)
+  } catch {
+    $("err").textContent = "Impossible de lire cette image. Essaie un JPEG ou un PNG."
+    $("err").hidden = false
+    return
+  }
+  if (photoUrl) URL.revokeObjectURL(photoUrl)
+  photoUrl = URL.createObjectURL(photo)
+  launch()
+}
+
+function remember(s) {
+  const list = store.get("mg.history", []).filter((h) => h.id !== s.id)
+  list.unshift({ id: s.id, gif: s.gif, label: [s.choice?.personnage, s.choice?.technique].filter(Boolean).join(" · ") })
+  store.set("mg.history", list.slice(0, 12))
+  drawHistory()
+}
+
+function drawHistory() {
+  const list = store.get("mg.history", [])
+  $("strip").replaceChildren()
+  for (const h of list) {
+    const a = document.createElement("a")
+    a.href = h.gif + "?dl=1"
+    a.download = ""
+    a.title = h.label || "GIF"
+    const img = document.createElement("img")
+    img.loading = "lazy"
+    img.alt = h.label || "GIF manga"
+    img.src = h.gif
+    img.onerror = () => {
+      store.set("mg.history", store.get("mg.history", []).filter((x) => x.id !== h.id))
+      a.remove()
+      $("history").hidden = !$("strip").children.length
+    }
+    a.append(img)
+    $("strip").append(a)
+  }
+  $("history").hidden = !list.length
+}
+
+$("file").addEventListener("change", (e) => takePhoto(e.target.files[0]))
+$("again").addEventListener("click", launch)
+$("retry").addEventListener("click", launch)
+$("newPhoto").addEventListener("click", reset)
+$("errNew").addEventListener("click", reset)
+$("codeForm").addEventListener("submit", (e) => {
+  e.preventDefault()
+  const value = $("code").value.trim()
+  if (!value) return
+  store.set("mg.code", value)
+  $("codeBox").hidden = true
+  $("err").hidden = true
+  if (photo) launch()
+})
+const drop = $("drop")
+for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over") })
+for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over") })
+document.addEventListener("drop", (e) => { if (!ticker) takePhoto(e.dataTransfer.files[0]) })
+document.addEventListener("paste", (e) => {
+  const item = [...e.clipboardData.items].find((i) => i.type.startsWith("image/"))
+  if (item && !ticker) takePhoto(item.getAsFile())
+})
+
+async function init() {
+  drawHistory()
+  try { config = await (await fetch("/api/config")).json() } catch {}
+  reset()
+  const active = store.get("mg.active")
+  if (active?.id) {
+    jobId = active.id
+    begin(active.startedAt || Date.now())
+    $("badge").textContent = "Reprise de la génération"
+    pollLoop(active.id)
+  }
+}
+init()
+</script>
+</body>
+</html>
