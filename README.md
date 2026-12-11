@@ -33,7 +33,7 @@ Optional:
   model (better picks, a few cents per GIF).
 - `npx wrangler secret put ACCESS_CODE`: the page asks for this code before generating, and replacing the
   linked Higgsfield account requires it.
-- `MAX_PER_DAY` in `wrangler.jsonc` caps generations per day.
+- `MAX_PER_DAY` in `wrangler.jsonc` caps generations per day, `MAX_PER_IP_PER_DAY` caps them per visitor.
 
 While the GIF renders, the page offers two small games: guess which character was picked, and catch the sparks.
 
@@ -41,3 +41,13 @@ While the GIF renders, the page offers two small games: guess which character wa
 
 `npm run local` starts a small server on `http://localhost:4747` that drives the Claude Code CLI and its
 Higgsfield connector, with no API key. It needs `claude` and `ffmpeg` installed.
+
+## Gallery, invitations, storage, MCP
+
+- **Storage**: finished portraits and GIFs are copied to Cloudflare (KV by default; bind an R2 bucket as `GIFS`
+  in `wrangler.jsonc` to use R2 instead), so links keep working after the generator's own URLs expire.
+- **Gallery**: `/galerie` lists the GIFs whose authors ticked the gallery box when sharing.
+- **Invitations**: with `ACCESS_CODE` set, `/invitations` lets the owner create codes limited to a number of
+  GIFs, see their use and cut them. A generation that fails before starting gives its use back.
+- **MCP**: `POST /mcp` is a stateless streamable-HTTP MCP server with `create_manga_gif`, `get_manga_gif`,
+  `share_manga_gif` and `list_gallery`. Send the access or invitation code as a Bearer token.

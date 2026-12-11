@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invitations · Manga GIF</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root { --paper: #fcecd2; --ink: #16130f; --red: #d8321f; --muted: #6d6252; --card: #fffaf0; --line: 3px solid var(--ink); }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--paper); background-image: radial-gradient(rgba(22, 19, 15, 0.13) 1.2px, transparent 1.3px); background-size: 9px 9px; color: var(--ink); font-family: "Zen Kaku Gothic New", system-ui, sans-serif; font-size: 17px; line-height: 1.45; }
+  main { max-width: 980px; margin: 0 auto; padding: 36px 20px 64px; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 26px; }
+  h1 { font-family: "Dela Gothic One", sans-serif; font-weight: 400; font-size: clamp(40px, 8vw, 76px); line-height: 0.9; margin: 0; letter-spacing: -0.02em; }
+  h1 span { color: var(--red); }
+  h2 { font-family: "Dela Gothic One", sans-serif; font-weight: 400; font-size: 15px; letter-spacing: 0.08em; margin: 0 0 14px; }
+  button, .btn { font-family: "Dela Gothic One", sans-serif; font-size: 16px; border: var(--line); background: var(--red); color: #fff; padding: 12px 16px; cursor: pointer; box-shadow: 4px 4px 0 var(--ink); text-decoration: none; display: inline-block; }
+  button.ghost { background: var(--card); color: var(--ink); }
+  button:focus-visible, .btn:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid var(--red); outline-offset: 3px; }
+  .panel { background: var(--card); border: var(--line); box-shadow: 7px 7px 0 var(--ink); padding: 18px; }
+  .muted { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 20px; }
+  .tile { display: block; background: var(--card); border: var(--line); box-shadow: 5px 5px 0 var(--ink); color: inherit; text-decoration: none; }
+  .tile img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; border-bottom: var(--line); background: var(--paper); }
+  .tile div { padding: 10px 12px; }
+  .tile strong { display: block; line-height: 1.2; }
+  .tile small { color: var(--muted); }
+  input { font: inherit; padding: 10px 12px; border: var(--line); background: #fff; min-width: 0; }
+  form { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  table { width: 100%; border-collapse: collapse; margin-top: 18px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 2px solid var(--ink); }
+  td code { font-size: 18px; font-weight: 700; letter-spacing: 0.08em; }
+  td button { font-size: 13px; padding: 6px 10px; box-shadow: 3px 3px 0 var(--ink); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>LES<br><span>INVITATIONS</span></h1>
+    <a class="btn" href="/">Retour à l'app</a>
+  </header>
+  <section class="panel">
+    <form id="login">
+      <input type="password" id="owner" placeholder="Code propriétaire" autocomplete="off" aria-label="Code propriétaire">
+      <button type="submit">Entrer</button>
+    </form>
+    <div id="admin" hidden>
+      <h2>NOUVEAU CODE</h2>
+      <form id="create">
+        <input id="label" placeholder="Pour qui ?" aria-label="Pour qui">
+        <input id="uses" type="number" min="1" max="100" value="3" aria-label="Nombre de GIF" style="width:90px">
+        <span class="muted">GIF</span>
+        <button type="submit">Créer</button>
+      </form>
+      <table>
+        <thead><tr><th>Code</th><th>Pour</th><th>Utilisé</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="muted" id="msg"></p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id)
+let owner = sessionStorage.getItem("mg.owner") || ""
+const api = (path, options = {}) =>
+  fetch(path, { ...options, headers: { "Content-Type": "application/json", "X-Access-Code": owner } }).then(async (r) => {
+    const body = await r.json()
+    if (!r.ok) throw new Error(body.error || "Erreur")
+    return body
+  })
+async function load() {
+  try {
+    const { invites } = await api("/api/invites")
+    sessionStorage.setItem("mg.owner", owner)
+    $("login").hidden = true
+    $("admin").hidden = false
+    $("msg").textContent = invites.length ? "" : "Aucun code pour l'instant."
+    $("rows").replaceChildren()
+    for (const i of invites.sort((a, b) => b.createdAt - a.createdAt)) {
+      const tr = document.createElement("tr")
+      const code = document.createElement("td")
+      const c = document.createElement("code")
+      c.textContent = i.code
+      code.append(c)
+      const label = document.createElement("td")
+      label.textContent = i.label || "—"
+      const used = document.createElement("td")
+      used.textContent = `${i.used} / ${i.uses}`
+      const act = document.createElement("td")
+      const cut = document.createElement("button")
+      cut.className = "ghost"
+      cut.textContent = "Couper"
+      cut.onclick = async () => { await api(`/api/invites/${i.code}`, { method: "DELETE" }); load() }
+      act.append(cut)
+      tr.append(code, label, used, act)
+      $("rows").append(tr)
+    }
+  } catch (e) {
+    sessionStorage.removeItem("mg.owner")
+    $("login").hidden = false
+    $("admin").hidden = true
+    $("msg").textContent = e.message
+  }
+}
+$("login").addEventListener("submit", (e) => { e.preventDefault(); owner = $("owner").value.trim(); load() })
+$("create").addEventListener("submit", async (e) => {
+  e.preventDefault()
+  await api("/api/invites", { method: "POST", body: JSON.stringify({ label: $("label").value, uses: Number($("uses").value) }) }).catch((err) => { $("msg").textContent = err.message })
+  $("label").value = ""
+  load()
+})
+if (owner) load()
+</script>
+</body>
+</html>

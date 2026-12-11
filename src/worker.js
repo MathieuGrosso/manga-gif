@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk"
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod"
 import { z } from "zod"
+import { DurableObject } from "cloudflare:workers"
 
 const MCP_URL = "https://mcp.higgsfield.ai/mcp"
 const OAUTH_METADATA_URL = "https://mcp.higgsfield.ai/.well-known/oauth-authorization-server"
@@ -373,22 +374,105 @@ function shuffled(list) {
   return out
 }
 
-async function underDailyCap(env) {
-  const cap = Number(env.MAX_PER_DAY || 40)
-  const key = `count:${new Date().toISOString().slice(0, 10)}`
-  const used = Number((await env.KV.get(key)) || 0)
-  if (used >= cap) return false
-  await env.KV.put(key, String(used + 1), { expirationTtl: 2 * 24 * 3600 })
+// One instance per counter name; a Durable Object runs one call at a time, so the cap cannot be raced.
+export class DailyCounter extends DurableObject {
+  async take(cap) {
+    const day = new Date().toISOString().slice(0, 10)
+    const saved = await this.ctx.storage.get("count")
+    const count = saved?.day === day ? saved : { day, used: 0 }
+    if (count.used >= cap) return false
+    count.used += 1
+    await this.ctx.storage.put("count", count)
+    return true
+  }
+
+  async spend(cap) {
+    const used = (await this.ctx.storage.get("total")) || 0
+    if (used >= cap) return false
+    await this.ctx.storage.put("total", used + 1)
+    return true
+  }
+
+  async refund() {
+    const used = (await this.ctx.storage.get("total")) || 0
+    if (used > 0) await this.ctx.storage.put("total", used - 1)
+  }
+
+  async total() {
+    return (await this.ctx.storage.get("total")) || 0
+  }
+}
+
+// ---------- Invitation codes ----------
+
+const INVITE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+const inviteStub = (env, code) => env.COUNTER.get(env.COUNTER.idFromName(`invite:${code}`))
+
+function requireOwner(env, request) {
+  if (!env.ACCESS_CODE) throw new HttpError(503, "Pose d'abord ACCESS_CODE : c'est le code propriétaire qui gère les invitations.")
+  if (!sameCode(request.headers.get("X-Access-Code") || "", env.ACCESS_CODE)) throw new HttpError(401, "Code propriétaire incorrect.")
+}
+
+async function createInvite(env, request) {
+  const body = await request.json().catch(() => ({}))
+  const uses = Math.min(100, Math.max(1, Math.round(Number(body.uses) || 3)))
+  const code = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => INVITE_ALPHABET[b % INVITE_ALPHABET.length]).join("")
+  const invite = { code, label: String(body.label || "").slice(0, 60), uses, createdAt: Date.now() }
+  await env.KV.put(`invite:${code}`, JSON.stringify(invite))
+  return { ...invite, used: 0 }
+}
+
+async function listInvites(env) {
+  const { keys } = await env.KV.list({ prefix: "invite:", limit: 200 })
+  const invites = await Promise.all(keys.map((k) => env.KV.get(k.name, "json")))
+  return Promise.all(invites.filter(Boolean).map(async (i) => ({ ...i, used: await inviteStub(env, i.code).total() })))
+}
+
+// Returns a refund callback: a generation that fails before starting gives the use back.
+async function takeAccess(env, token) {
+  const none = async () => {}
+  if (!env.ACCESS_CODE || sameCode(token, env.ACCESS_CODE)) return none
+  const code = token.trim().toUpperCase()
+  const invite = /^[A-Z0-9]{8}$/.test(code) ? await env.KV.get(`invite:${code}`, "json") : null
+  if (!invite) throw new HttpError(401, "Code d'accès incorrect.")
+  if (!(await inviteStub(env, code).spend(invite.uses))) throw new HttpError(401, "Ce code d'invitation est épuisé.")
+  return () => inviteStub(env, code).refund()
+}
+
+// ---------- Stored media (R2 when bound, KV otherwise) ----------
+
+const mediaKey = (id, kind) => `media/${id}/${kind}`
+
+async function keepMedia(env, id, kind, sourceUrl) {
+  const res = await fetch(sourceUrl)
+  if (!res.ok) return false
+  const bytes = await res.arrayBuffer()
+  if (env.GIFS) await env.GIFS.put(mediaKey(id, kind), bytes)
+  else await env.KV.put(mediaKey(id, kind), bytes)
   return true
 }
 
-async function createJob(env, request) {
+async function readMedia(env, id, kind) {
+  if (env.GIFS) return (await env.GIFS.get(mediaKey(id, kind)))?.body || null
+  return env.KV.get(mediaKey(id, kind), "stream")
+}
+
+function takeSlot(env, name, cap) {
+  return env.COUNTER.get(env.COUNTER.idFromName(name)).take(cap)
+}
+
+async function underDailyCap(env, ip) {
+  if (!(await takeSlot(env, `ip:${ip}`, Number(env.MAX_PER_IP_PER_DAY || 5)))) return false
+  return takeSlot(env, "all", Number(env.MAX_PER_DAY || 40))
+}
+
+async function createJob(env, request, ip) {
   const mime = (request.headers.get("Content-Type") || "").split(";")[0]
   if (!MIME[mime]) throw new HttpError(415, "Envoie une photo JPEG, PNG ou WebP.")
   const photo = await request.arrayBuffer()
   if (photo.byteLength > MAX_PHOTO_BYTES) throw new HttpError(413, "Photo trop lourde.")
   if (!(await env.KV.get("oauth:tokens"))) throw new HttpError(503, "L'app n'est pas encore reliée à Higgsfield.")
-  if (!(await underDailyCap(env))) throw new HttpError(429, "Limite du jour atteinte, reviens demain.")
+  if (!(await underDailyCap(env, ip))) throw new HttpError(429, "Limite du jour atteinte, reviens demain.")
 
   const choice = await chooseTechnique(env, photo, mime, request)
   const job = {
@@ -397,6 +481,8 @@ async function createJob(env, request) {
     stage: "upload",
     startedAt: Date.now(),
     mime,
+    ownerKey: randomId(16),
+    shared: false,
     choice: { manga: choice.manga, personnage: choice.personnage, technique: choice.technique, pourquoi: choice.pourquoi },
     options: shuffled([choice, ...choice.leurres].map((c) => `${c.personnage} · ${c.manga}`)),
     answer: `${choice.personnage} · ${choice.manga}`,
@@ -438,6 +524,7 @@ async function advance(env, job) {
 
   if (job.stage === "portrait") {
     job.portraitUrl = result.result_url
+    job.portraitStored = await keepMedia(env, job.id, "portrait.png", result.result_url).catch(() => false)
     job.gifJob = await hf.generate({
       model: "gpt_image_2_6",
       output_format: "gif",
@@ -451,6 +538,7 @@ async function advance(env, job) {
     job.stage = "gif"
   } else {
     job.gifUrl = result.result_url
+    job.gifStored = await keepMedia(env, job.id, "result.gif", result.result_url).catch(() => false)
     job.stage = "done"
     job.state = "done"
     job.finishedAt = Date.now()
@@ -469,6 +557,8 @@ function publicStatus(job) {
     portrait: job.portraitUrl ? `/jobs/${job.id}/portrait.png` : null,
     gif: job.gifUrl ? `/jobs/${job.id}/result.gif` : null,
     error: job.error || null,
+    shared: Boolean(job.shared),
+    gallery: Boolean(job.galleryKey),
     seconds: Math.round(((job.finishedAt || Date.now()) - job.startedAt) / 1000),
   }
 }
@@ -488,18 +578,203 @@ async function pollJob(env, id) {
   return publicStatus(job)
 }
 
-async function serveMedia(env, id, kind, download) {
+// Jobs made before owner keys existed stay readable by id.
+function canSee(job, key) {
+  return !job.ownerKey || job.shared || sameCode(key || "", job.ownerKey)
+}
+
+async function serveMedia(env, id, kind, url) {
   const job = await env.KV.get(jobKey(id), "json")
   const source = kind === "result.gif" ? job?.gifUrl : job?.portraitUrl
-  if (!source) return json({ error: "Fichier introuvable." }, 404)
-  const upstream = await fetch(source)
-  if (!upstream.ok) return json({ error: "Ce fichier n'est plus disponible." }, 410)
+  if (!source || !canSee(job, url.searchParams.get("k"))) return json({ error: "Fichier introuvable." }, 404)
+  const stored = (kind === "result.gif" ? job.gifStored : job.portraitStored) ? await readMedia(env, id, kind) : null
+  const upstream = stored ? null : await fetch(source)
+  if (upstream && !upstream.ok) return json({ error: "Ce fichier n'est plus disponible." }, 410)
   const headers = {
     "Content-Type": kind === "result.gif" ? "image/gif" : "image/png",
-    "Cache-Control": "public, max-age=86400",
+    "Cache-Control": job.shared ? "public, max-age=300" : "private, max-age=86400",
   }
-  if (download) headers["Content-Disposition"] = `attachment; filename="manga-${id}.gif"`
-  return new Response(upstream.body, { headers })
+  if (url.searchParams.has("dl")) headers["Content-Disposition"] = `attachment; filename="manga-${id}.gif"`
+  return new Response(stored || upstream.body, { headers })
+}
+
+async function setShared(env, id, request) {
+  const job = await env.KV.get(jobKey(id), "json")
+  if (!job) throw new HttpError(404, "Génération introuvable.")
+  if (!job.ownerKey || !sameCode(request.headers.get("X-Owner-Key") || "", job.ownerKey)) {
+    throw new HttpError(403, "Seul l'appareil qui a créé ce GIF peut gérer son partage.")
+  }
+  if (job.state !== "done") throw new HttpError(409, "Le GIF n'est pas encore prêt.")
+  const body = await request.json().catch(() => ({}))
+  job.shared = body.shared === true
+  const wantsGallery = job.shared && body.gallery === true
+  if (job.galleryKey && !wantsGallery) {
+    await env.KV.delete(job.galleryKey)
+    delete job.galleryKey
+  } else if (wantsGallery && !job.galleryKey) {
+    job.galleryKey = `gallery:${1e13 - Date.now()}:${job.id}`
+    await env.KV.put(job.galleryKey, "1", { metadata: galleryEntry(job) })
+  }
+  await saveJob(env, job)
+  return publicStatus(job)
+}
+
+const galleryEntry = (job) => ({
+  id: job.id,
+  personnage: (job.choice?.personnage || "").slice(0, 80),
+  manga: (job.choice?.manga || "").slice(0, 80),
+  technique: (job.choice?.technique || "").slice(0, 80),
+})
+
+async function listGallery(env, origin) {
+  const { keys } = await env.KV.list({ prefix: "gallery:", limit: 60 })
+  return keys.filter((k) => k.metadata?.id).map((k) => ({ ...k.metadata, gif: `${origin}/jobs/${k.metadata.id}/result.gif`, page: `${origin}/g/${k.metadata.id}` }))
+}
+
+// ---------- MCP server (streamable HTTP, stateless) ----------
+
+const MCP_TOOLS = [
+  {
+    name: "create_manga_gif",
+    description:
+      "Start a manga GIF from a portrait photo. The app picks the manga character and signature technique that suit the person, draws a manga portrait, then animates it. Takes 2 to 4 minutes: call get_manga_gif with the returned id every 10 seconds until state is done. Spends the owner's credits, so call it once per photo.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        photo_url: { type: "string", description: "Public https URL of a JPEG, PNG or WebP portrait (max 4 MB)." },
+        photo_base64: { type: "string", description: "The photo as base64, when there is no URL. Give mime_type with it." },
+        mime_type: { type: "string", enum: Object.keys(MIME) },
+        mode: { type: "string", enum: ["auto", "mashup"], description: "mashup crosses two mangas: one character's costume, another's technique." },
+      },
+    },
+  },
+  {
+    name: "get_manga_gif",
+    description: "Advance and read a generation started with create_manga_gif. Returns state (running, done, error), the chosen character and, when done, gif_url and portrait_url.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" }, key: { type: "string", description: "The key returned by create_manga_gif." } },
+      required: ["id", "key"],
+    },
+  },
+  {
+    name: "share_manga_gif",
+    description: "Make a finished GIF public (share page) or private again, and optionally list it in the public gallery.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" }, key: { type: "string" }, shared: { type: "boolean" }, gallery: { type: "boolean" } },
+      required: ["id", "key", "shared"],
+    },
+  },
+  { name: "list_gallery", description: "List the GIFs their authors put in the public gallery, newest first.", inputSchema: { type: "object", properties: {} } },
+]
+
+function mcpStatus(status, key, origin) {
+  const withKey = (path) => (path ? `${origin}${path}?k=${key}` : null)
+  return {
+    id: status.id,
+    state: status.state,
+    step: status.step,
+    character: status.choice,
+    error: status.error,
+    shared: status.shared,
+    gif_url: withKey(status.gif),
+    portrait_url: withKey(status.portrait),
+    share_page: status.shared ? `${origin}/g/${status.id}` : null,
+  }
+}
+
+async function mcpPhoto(args) {
+  if (args.photo_url) {
+    const target = new URL(args.photo_url)
+    if (target.protocol !== "https:") throw new HttpError(400, "photo_url must be https.")
+    const res = await fetch(target, { redirect: "follow" })
+    if (!res.ok) throw new HttpError(400, `Could not fetch photo_url (${res.status}).`)
+    return { bytes: await res.arrayBuffer(), mime: (res.headers.get("Content-Type") || "").split(";")[0] }
+  }
+  if (!args.photo_base64) throw new HttpError(400, "Give photo_url or photo_base64.")
+  const binary = atob(args.photo_base64.replace(/^data:[^,]+,/, ""))
+  return { bytes: Uint8Array.from(binary, (c) => c.charCodeAt(0)).buffer, mime: args.mime_type || "image/jpeg" }
+}
+
+async function mcpCall(env, request, name, args, origin) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown"
+  if (name === "create_manga_gif") {
+    const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "")
+    const refund = await takeAccess(env, token)
+    try {
+      const { bytes, mime } = await mcpPhoto(args)
+      const inner = new Request(`${origin}/api/jobs`, { method: "POST", headers: { "Content-Type": mime, "X-Mode": args.mode || "auto" }, body: bytes })
+      const job = await createJob(env, inner, ip)
+      return { ...mcpStatus(publicStatus(job), job.ownerKey, origin), key: job.ownerKey, next: "Call get_manga_gif with id and key every 10 seconds until state is done." }
+    } catch (e) {
+      await refund()
+      throw e
+    }
+  }
+  if (name === "list_gallery") return { gifs: await listGallery(env, origin) }
+  if (!/^[a-f0-9]{12}$/.test(args.id || "")) throw new HttpError(400, "Unknown id.")
+  const job = await env.KV.get(jobKey(args.id), "json")
+  if (!job || !job.ownerKey || !sameCode(args.key || "", job.ownerKey)) throw new HttpError(403, "Unknown id or wrong key.")
+  if (name === "get_manga_gif") return mcpStatus(await pollJob(env, args.id), job.ownerKey, origin)
+  if (name === "share_manga_gif") {
+    const inner = new Request(origin, { method: "POST", headers: { "X-Owner-Key": job.ownerKey }, body: JSON.stringify({ shared: args.shared, gallery: args.gallery }) })
+    return mcpStatus(await setShared(env, args.id, inner), job.ownerKey, origin)
+  }
+  throw new HttpError(400, `Unknown tool ${name}.`)
+}
+
+async function mcpEndpoint(env, request, url) {
+  if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } })
+  const msg = await request.json().catch(() => null)
+  if (!msg || Array.isArray(msg)) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Send one JSON-RPC message." } }, 400)
+  if (msg.id === undefined) return new Response(null, { status: 202 })
+  const reply = (result) => json({ jsonrpc: "2.0", id: msg.id, result })
+  if (msg.method === "initialize") {
+    return reply({
+      protocolVersion: msg.params?.protocolVersion || "2025-06-18",
+      capabilities: { tools: {} },
+      serverInfo: { name: "manga-gif", version: "1.0.0" },
+      instructions: "Turns a portrait photo into a looping manga GIF. create_manga_gif starts it, get_manga_gif polls it. Send the access or invitation code as a Bearer token when the app asks for one.",
+    })
+  }
+  if (msg.method === "ping") return reply({})
+  if (msg.method === "tools/list") return reply({ tools: MCP_TOOLS })
+  if (msg.method === "tools/call") {
+    try {
+      const out = await mcpCall(env, request, msg.params?.name, msg.params?.arguments || {}, url.origin)
+      return reply({ content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out })
+    } catch (e) {
+      if (!(e instanceof HttpError)) console.error(e)
+      return reply({ content: [{ type: "text", text: e instanceof HttpError ? e.message : "Internal error." }], isError: true })
+    }
+  }
+  return json({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found." } })
+}
+
+const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+
+async function sharePage(env, id, url) {
+  const job = await env.KV.get(jobKey(id), "json")
+  const html = (body, status, head = "") =>
+    new Response(
+      `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
+        `<title>Manga GIF</title>${head}<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f6efe2;color:#16130f;` +
+        `font-family:system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}img{width:min(512px,100%);border:3px solid #16130f;` +
+        `box-shadow:8px 8px 0 #16130f;display:block;margin:0 auto 18px}h1{font-size:22px;margin:0 0 6px}p{margin:0 0 18px}` +
+        `a{display:inline-block;border:3px solid #16130f;background:#16130f;color:#f6efe2;font-weight:700;padding:10px 16px;text-decoration:none}</style>` +
+        `</head><body><main>${body}</main></body></html>`,
+      { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+    )
+  if (!job?.shared || !job.gifUrl) {
+    return html(`<h1>Ce GIF n'est pas partagé</h1><p>Son auteur a retiré le lien, ou il a expiré.</p><a href="/">Créer le mien</a>`, 404)
+  }
+  const gif = `${url.origin}/jobs/${id}/result.gif`
+  const title = escapeHtml([job.choice?.personnage, job.choice?.technique].filter(Boolean).join(" · ") || "GIF manga")
+  const head =
+    `<meta property="og:title" content="${title}"><meta property="og:image" content="${gif}">` +
+    `<meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image">`
+  return html(`<img src="${gif}" alt="${title}"><h1>${title}</h1><p>${escapeHtml(job.choice?.manga || "")}</p><a href="/">Créer le mien</a>`, 200, head)
 }
 
 // ---------- Router ----------
@@ -524,15 +799,42 @@ async function route(request, env) {
   if (pathname === "/admin/callback") return finishConnect(env, url)
 
   if (pathname === "/api/jobs" && request.method === "POST") {
-    if (code && !sameCode(request.headers.get("X-Access-Code") || "", code)) throw new HttpError(401, "Code d'accès incorrect.")
-    return json(publicStatus(await createJob(env, request)), 201)
+    const refund = await takeAccess(env, request.headers.get("X-Access-Code") || "")
+    try {
+      const job = await createJob(env, request, request.headers.get("CF-Connecting-IP") || "unknown")
+      return json({ ...publicStatus(job), ownerKey: job.ownerKey }, 201)
+    } catch (e) {
+      await refund()
+      throw e
+    }
+  }
+
+  if (pathname === "/mcp") return mcpEndpoint(env, request, url)
+  if (pathname === "/api/gallery" && request.method === "GET") return json({ gifs: await listGallery(env, url.origin) })
+
+  if (pathname === "/api/invites") {
+    requireOwner(env, request)
+    if (request.method === "POST") return json(await createInvite(env, request), 201)
+    return json({ invites: await listInvites(env) })
+  }
+  const invite = pathname.match(/^\/api\/invites\/([A-Z0-9]{8})$/)
+  if (invite && request.method === "DELETE") {
+    requireOwner(env, request)
+    await env.KV.delete(`invite:${invite[1]}`)
+    return json({ ok: true })
   }
 
   const poll = pathname.match(/^\/api\/jobs\/([a-f0-9]{12})$/)
   if (poll && request.method === "GET") return json(await pollJob(env, poll[1]))
 
   const media = pathname.match(/^\/jobs\/([a-f0-9]{12})\/(portrait\.png|result\.gif)$/)
-  if (media && request.method === "GET") return serveMedia(env, media[1], media[2], url.searchParams.has("dl"))
+  if (media && request.method === "GET") return serveMedia(env, media[1], media[2], url)
+
+  const share = pathname.match(/^\/api\/jobs\/([a-f0-9]{12})\/share$/)
+  if (share && request.method === "POST") return json(await setShared(env, share[1], request))
+
+  const page = pathname.match(/^\/g\/([a-f0-9]{12})$/)
+  if (page && request.method === "GET") return sharePage(env, page[1], url)
 
   return env.ASSETS.fetch(request)
 }

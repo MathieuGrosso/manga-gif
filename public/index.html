@@ -130,6 +130,8 @@
   .q { margin-top: 12px; font-weight: 700; font-size: 15px; }
   .history { margin-top: 30px; }
   .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; }
+  .strip .item { display: grid; gap: 8px; align-content: start; }
+  .strip .item button { font-size: 13px; padding: 5px 8px; box-shadow: 3px 3px 0 var(--ink); }
   .strip a { display: block; border: var(--line); background: var(--paper); box-shadow: 4px 4px 0 var(--ink); aspect-ratio: 1; overflow: hidden; }
   .strip img { width: 100%; height: 100%; object-fit: cover; display: block; }
   [hidden] { display: none !important; }
@@ -139,7 +141,7 @@
 <main>
   <header>
     <h1>MANGA<br><span>GIF</span></h1>
-    <p class="tag">Donne une photo. L'app choisit le manga et le pouvoir qui vont à la personne, puis l'anime.</p>
+    <p class="tag"><a href="/galerie" style="color:inherit;font-weight:700">Voir la galerie →</a><br>Donne une photo. L'app choisit le manga et le pouvoir qui vont à la personne, puis l'anime.</p>
   </header>
 
   <div class="grid">
@@ -218,9 +220,12 @@
         <p class="hint" id="stay">Tu peux changer d'onglet, la génération continue et reprend ici.</p>
         <div class="row" id="actions" hidden>
           <a class="btn" id="dl" download>Télécharger</a>
+          <button id="share">Partager</button>
           <button class="ghost" id="again">Autre pouvoir</button>
           <button class="ghost" id="newPhoto">Autre photo</button>
         </div>
+        <label class="hint" id="galleryOpt" hidden><input type="checkbox" id="toGallery"> Afficher aussi dans la <a href="/galerie">galerie publique</a> quand je partage</label>
+        <p class="hint" id="shareState" hidden></p>
       </div>
 
       <div class="note" id="err" hidden></div>
@@ -234,6 +239,7 @@
   <section class="history" id="history" hidden>
     <h2>TES GIF</h2>
     <div class="strip" id="strip"></div>
+    <p class="hint" id="histNote" hidden></p>
   </section>
 </main>
 
@@ -293,6 +299,62 @@ function tick() {
   $("remaining").textContent = left > 20 ? `encore environ ${Math.ceil(left / 60)} min` : "presque fini"
 }
 
+function mediaUrl(path, id, download) {
+  const query = new URLSearchParams()
+  const key = store.get("mg.keys", {})[id]
+  if (key) query.set("k", key)
+  if (download) query.set("dl", "1")
+  return query.size ? `${path}?${query}` : path
+}
+
+const shareLink = (id) => `${location.origin}/g/${id}`
+const isShared = (id) => Boolean(store.get("mg.history", []).find((h) => h.id === id)?.shared)
+
+async function setShared(id, shared) {
+  const res = await fetch(`/api/jobs/${id}/share`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Owner-Key": store.get("mg.keys", {})[id] || "" },
+    body: JSON.stringify({ shared, gallery: shared && $("toGallery").checked }),
+  })
+  const body = await res.json()
+  if (!res.ok) throw new Error(body.error || "Le partage a échoué.")
+  store.set("mg.history", store.get("mg.history", []).map((h) => (h.id === id ? { ...h, shared: body.shared } : h)))
+}
+
+async function toggleShare(id) {
+  let message
+  try {
+    if (isShared(id)) {
+      await setShared(id, false)
+      message = "Lien retiré : plus personne ne peut ouvrir ce GIF."
+    } else {
+      await setShared(id, true)
+      const url = shareLink(id)
+      const sent = navigator.share ? await navigator.share({ title: "Mon GIF manga", url }).then(() => true, () => false) : false
+      const copied = sent ? false : await navigator.clipboard.writeText(url).then(() => true, () => false)
+      message = sent ? "Lien public partagé." : copied ? `Lien public copié : ${url}` : `Lien public : ${url}`
+    }
+  } catch (e) {
+    message = e.message
+  }
+  drawHistory()
+  drawShare(id, message)
+}
+
+function drawShare(id, message) {
+  $("histNote").textContent = jobId === id ? "" : message || ""
+  $("histNote").hidden = jobId === id || !message
+  if (jobId !== id) return
+  const mine = Boolean(store.get("mg.keys", {})[id])
+  $("share").hidden = !mine
+  $("galleryOpt").hidden = !mine || isShared(id)
+  $("share").textContent = isShared(id) ? "Retirer le lien" : "Partager"
+  $("share").onclick = () => toggleShare(id)
+  const state = message || (isShared(id) ? `Lien public actif : ${shareLink(id)}` : "")
+  $("shareState").textContent = state
+  $("shareState").hidden = !state
+}
+
 function setView(src, dim) {
   const view = $("view")
   if (!view.src.endsWith(src)) view.src = src
@@ -314,8 +376,8 @@ function render(s) {
     if (mustGuess) askGuess(s)
     else { $("guess").hidden = true; $("choice").hidden = false }
   }
-  if (s.gif) setView(s.gif)
-  else if (s.portrait) setView(s.portrait)
+  if (s.gif) setView(mediaUrl(s.gif, s.id))
+  else if (s.portrait) setView(mediaUrl(s.portrait, s.id))
   $("badge").textContent = s.step === "gif" ? "Portrait prêt, animation en cours" : "Création en cours"
 
   if (s.state === "done") {
@@ -326,11 +388,12 @@ function render(s) {
     $("progress").hidden = true
     $("stay").hidden = true
     $("runTitle").textContent = "C'EST PRÊT"
-    $("dl").href = s.gif + "?dl=1"
+    $("dl").href = mediaUrl(s.gif, s.id, true)
     $("again").hidden = !photo
     $("actions").hidden = false
     document.title = "✓ Manga GIF prêt"
     remember(s)
+    drawShare(s.id)
   } else if (s.state === "error") {
     store.del("mg.active")
     fail(s.error || "La génération a échoué.", true)
@@ -521,6 +584,7 @@ async function launch() {
     if (res.status === 401) { store.del("mg.code"); reset(); askCode("Code incorrect, réessaie."); return }
     if (!res.ok) throw new Error(s.error)
     jobId = s.id
+    store.set("mg.keys", { ...store.get("mg.keys", {}), [s.id]: s.ownerKey })
     store.set("mg.active", { id: s.id, startedAt })
     render(s)
     pollLoop(s.id)
@@ -538,6 +602,7 @@ function askCode(message) {
 
 function reset() {
   jobId = null
+  $("shareState").hidden = true
   stopClock()
   $("stage").classList.remove("busy")
   $("view").hidden = true
@@ -582,7 +647,7 @@ async function takePhoto(file) {
 
 function remember(s) {
   const list = store.get("mg.history", []).filter((h) => h.id !== s.id)
-  list.unshift({ id: s.id, gif: s.gif, label: [s.choice?.personnage, s.choice?.technique].filter(Boolean).join(" · ") })
+  list.unshift({ id: s.id, gif: s.gif, shared: s.shared, label: [s.choice?.personnage, s.choice?.technique].filter(Boolean).join(" · ") })
   store.set("mg.history", list.slice(0, 12))
   drawHistory()
 }
@@ -592,20 +657,31 @@ function drawHistory() {
   $("strip").replaceChildren()
   for (const h of list) {
     const a = document.createElement("a")
-    a.href = h.gif + "?dl=1"
+    const item = document.createElement("div")
+    item.className = "item"
+    a.href = mediaUrl(h.gif, h.id, true)
     a.download = ""
     a.title = h.label || "GIF"
     const img = document.createElement("img")
     img.loading = "lazy"
     img.alt = h.label || "GIF manga"
-    img.src = h.gif
+    img.src = mediaUrl(h.gif, h.id)
     img.onerror = () => {
       store.set("mg.history", store.get("mg.history", []).filter((x) => x.id !== h.id))
-      a.remove()
+      item.remove()
       $("history").hidden = !$("strip").children.length
     }
     a.append(img)
-    $("strip").append(a)
+    item.append(a)
+    if (store.get("mg.keys", {})[h.id]) {
+      const b = document.createElement("button")
+      b.type = "button"
+      b.className = h.shared ? "" : "ghost"
+      b.textContent = h.shared ? "Partagé · retirer" : "Partager"
+      b.onclick = () => toggleShare(h.id)
+      item.append(b)
+    }
+    $("strip").append(item)
   }
   $("history").hidden = !list.length
 }

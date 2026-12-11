@@ -7,10 +7,12 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/admin/*", "/jobs/*"]
+    "run_worker_first": ["/api/*", "/admin/*", "/jobs/*", "/g/*", "/mcp"]
   },
   "kv_namespaces": [{ "binding": "KV", "id": "28b35febe6ed493298750f520dee97a7" }],
   "ai": { "binding": "AI" },
-  "vars": { "MAX_PER_DAY": "40" },
+  "durable_objects": { "bindings": [{ "name": "COUNTER", "class_name": "DailyCounter" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DailyCounter"] }],
+  "vars": { "MAX_PER_DAY": "40", "MAX_PER_IP_PER_DAY": "5" },
   "observability": { "enabled": true }
 }
