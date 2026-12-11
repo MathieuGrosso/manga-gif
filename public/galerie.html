@@ -63,6 +63,13 @@ fetch("/api/gallery").then((r) => r.json()).then(({ gifs }) => {
     const what = document.createElement("small")
     what.textContent = [g.technique, g.manga].filter(Boolean).join(" · ")
     text.append(who, what)
+    if (g.author) {
+      const by = document.createElement("small")
+      by.style.display = "block"
+      by.style.fontWeight = "700"
+      by.textContent = `par ${g.author}`
+      text.append(by)
+    }
     a.append(img, text)
     document.getElementById("grid").append(a)
   }

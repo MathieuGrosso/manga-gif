@@ -181,6 +181,11 @@
           <p class="hint" id="modeHint"></p>
           <div id="quiz" hidden></div>
         </div>
+        <div class="modes">
+          <h2>TON NOM</h2>
+          <div class="code" style="margin-top:8px"><input id="author" maxlength="40" placeholder="Facultatif" aria-label="Ton nom" autocomplete="nickname"></div>
+          <p class="hint">Affiché avec ton GIF si tu le partages ou le mets en galerie.</p>
+        </div>
         <div id="codeBox" hidden>
           <p class="hint">Cette app demande un code d'accès. Il est gardé sur cet appareil.</p>
           <form class="code" id="codeForm">
@@ -593,7 +598,7 @@ async function launch() {
   begin(Date.now())
   setView(photoUrl, true)
   try {
-    const headers = { "Content-Type": photo.type, "X-Mode": mode }
+    const headers = { "Content-Type": photo.type, "X-Mode": mode, "X-Author": encodeURIComponent($("author").value.trim()) }
     if (mode === "quiz") headers["X-Quiz"] = encodeURIComponent(JSON.stringify(quizAnswers))
     if (config.needsCode) headers["X-Access-Code"] = store.get("mg.code", "")
     const res = await fetch("/api/jobs", { method: "POST", headers, body: photo })
@@ -715,6 +720,8 @@ for (const b of $("modes").children) {
     drawModes()
   })
 }
+$("author").value = store.get("mg.author", "")
+$("author").addEventListener("input", () => store.set("mg.author", $("author").value))
 buildQuiz()
 drawModes()
 $("arena").addEventListener("pointerdown", shoot)
