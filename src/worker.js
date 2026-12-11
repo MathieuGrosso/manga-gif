@@ -16,7 +16,7 @@ const Choice = z.object({
   pourquoi: z.string(),
   portrait_prompt: z.string(),
   gif_prompt: z.string(),
-  leurres: z.array(z.object({ personnage: z.string(), manga: z.string() })).min(2).max(2),
+  leurres: z.array(z.object({ personnage: z.string(), manga: z.string() })).default([]),
 })
 
 const VISION_MODEL = "@cf/google/gemma-4-26b-a4b-it"
@@ -318,26 +318,49 @@ async function chooseWithWorkersAi(env, photo, mime, seed) {
       },
     ],
     response_format: { type: "json_schema", json_schema: CHOICE_JSON_SCHEMA },
-    max_tokens: 2000,
+    max_tokens: 4000,
     temperature: 0.9,
   })
   const raw = out?.response ?? out?.choices?.[0]?.message?.content ?? out
   const value = typeof raw === "string" ? JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)) : raw
   const parsed = Choice.safeParse(value)
+  if (!parsed.success) console.error("chooser output rejected", JSON.stringify(out).slice(0, 1500))
   return parsed.success ? parsed.data : null
 }
 
-async function chooseTechnique(env, photo, mime) {
-  const seed = `Variety seed: ${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}.`
+const QUIZ_LABELS = { vibe: "temperament", arme: "favourite way to fight", univers: "favourite kind of world" }
+
+function modeBrief(request) {
+  const mode = request.headers.get("X-Mode")
+  if (mode === "mashup") {
+    return "MASHUP MODE: cross two different mangas. Take the costume from one character and the signature technique from a character of ANOTHER manga. Set personnage to 'A × B' and manga to 'Manga A × Manga B'; the prompts must describe both clearly."
+  }
+  if (mode === "quiz") {
+    let answers = {}
+    try {
+      answers = JSON.parse(decodeURIComponent(request.headers.get("X-Quiz") || "{}"))
+    } catch {}
+    const lines = Object.entries(QUIZ_LABELS)
+      .filter(([key]) => typeof answers[key] === "string")
+      .map(([key, label]) => `${label}: ${answers[key].slice(0, 40)}`)
+    if (lines.length) return `QUIZ MODE: the person answered a quiz (${lines.join("; ")}). Pick the character that fits these answers first, their looks second, and mention the answers in pourquoi.`
+  }
+  return ""
+}
+
+async function chooseTechnique(env, photo, mime, request) {
+  const seed = `Variety seed: ${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}. ${modeBrief(request)}`
+  const run = env.ANTHROPIC_API_KEY ? chooseWithClaude : chooseWithWorkersAi
   let choice = null
-  try {
-    choice = env.ANTHROPIC_API_KEY
-      ? await chooseWithClaude(env, photo, mime, seed)
-      : await chooseWithWorkersAi(env, photo, mime, seed)
-  } catch (e) {
-    console.error("chooser failed", e)
+  for (let attempt = 0; attempt < 2 && !choice; attempt++) {
+    try {
+      choice = await run(env, photo, mime, seed)
+    } catch (e) {
+      console.error("chooser failed", e?.message || e)
+    }
   }
   if (!choice) throw new HttpError(422, "Impossible de lire cette photo. Essaie avec un portrait net, de face.")
+  choice.leurres = choice.leurres.slice(0, 2)
   return choice
 }
 
@@ -367,7 +390,7 @@ async function createJob(env, request) {
   if (!(await env.KV.get("oauth:tokens"))) throw new HttpError(503, "L'app n'est pas encore reliée à Higgsfield.")
   if (!(await underDailyCap(env))) throw new HttpError(429, "Limite du jour atteinte, reviens demain.")
 
-  const choice = await chooseTechnique(env, photo, mime)
+  const choice = await chooseTechnique(env, photo, mime, request)
   const job = {
     id: randomId(6),
     state: "running",

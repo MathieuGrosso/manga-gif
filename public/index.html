@@ -118,6 +118,11 @@
   .arena { position: relative; height: 150px; margin-top: 8px; border: var(--line); background: var(--ink); overflow: hidden; touch-action: manipulation; }
   .arena button { position: absolute; width: 44px; height: 44px; padding: 0; border: 0; box-shadow: none; background: transparent; font-size: 30px; line-height: 44px; color: #ffb38a; transition: left 0.12s, top 0.12s; }
   .arena button:active { transform: scale(0.8); box-shadow: none; }
+  .modes { margin-top: 18px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .chips button { font-family: inherit; font-weight: 700; font-size: 15px; padding: 7px 11px; background: var(--card); color: var(--ink); box-shadow: 3px 3px 0 var(--ink); }
+  .chips button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  .q { margin-top: 12px; font-weight: 700; font-size: 15px; }
   .history { margin-top: 30px; }
   .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; }
   .strip a { display: block; border: var(--line); background: var(--paper); box-shadow: 4px 4px 0 var(--ink); aspect-ratio: 1; overflow: hidden; }
@@ -159,6 +164,16 @@
           <li>L'app regarde la personne et choisit son manga et son pouvoir.</li>
           <li>En 2 à 4 minutes, tu récupères un GIF à télécharger.</li>
         </ol>
+        <div class="modes">
+          <h2>MODE</h2>
+          <div class="chips" id="modes">
+            <button type="button" data-mode="auto">L'app décide</button>
+            <button type="button" data-mode="mashup">Mashup</button>
+            <button type="button" data-mode="quiz">Quiz</button>
+          </div>
+          <p class="hint" id="modeHint"></p>
+          <div id="quiz" hidden></div>
+        </div>
         <div id="codeBox" hidden>
           <p class="hint">Cette app demande un code d'accès. Il est gardé sur cet appareil.</p>
           <form class="code" id="codeForm">
@@ -337,6 +352,50 @@ function askGuess(s) {
   $("guess").hidden = false
 }
 
+const MODE_HINTS = {
+  auto: "L'app regarde la photo et choisit seule.",
+  mashup: "Deux mangas croisés : le costume de l'un, la technique de l'autre.",
+  quiz: "Réponds à trois questions, elles comptent plus que ta tête.",
+}
+const QUIZ = [
+  ["vibe", "Ton tempérament", ["Calme", "Tête brûlée", "Stratège", "Clown", "Ténébreux"]],
+  ["arme", "Ta façon de te battre", ["Sabre", "Poings", "Magie", "Ruse", "Je fuis"]],
+  ["univers", "Ton univers", ["Ninjas", "Pirates", "Démons", "École", "Science-fiction"]],
+]
+let mode = store.get("mg.mode", "auto")
+let quizAnswers = store.get("mg.quiz", {})
+function press(group, value) {
+  for (const b of group.children) b.setAttribute("aria-pressed", String(b.dataset.value === value))
+}
+function drawModes() {
+  for (const b of $("modes").children) b.setAttribute("aria-pressed", String(b.dataset.mode === mode))
+  $("modeHint").textContent = MODE_HINTS[mode]
+  $("quiz").hidden = mode !== "quiz"
+}
+function buildQuiz() {
+  for (const [key, label, options] of QUIZ) {
+    const q = document.createElement("div")
+    q.className = "q"
+    q.textContent = label
+    const chips = document.createElement("div")
+    chips.className = "chips"
+    for (const option of options) {
+      const b = document.createElement("button")
+      b.type = "button"
+      b.dataset.value = option
+      b.textContent = option
+      b.addEventListener("click", () => {
+        quizAnswers[key] = option
+        store.set("mg.quiz", quizAnswers)
+        press(chips, option)
+      })
+      chips.append(b)
+    }
+    press(chips, quizAnswers[key])
+    $("quiz").append(q, chips)
+  }
+}
+
 let score = 0
 let sparkTimer = null
 function moveSpark() {
@@ -408,7 +467,8 @@ async function launch() {
   begin(Date.now())
   setView(photoUrl, true)
   try {
-    const headers = { "Content-Type": photo.type }
+    const headers = { "Content-Type": photo.type, "X-Mode": mode }
+    if (mode === "quiz") headers["X-Quiz"] = encodeURIComponent(JSON.stringify(quizAnswers))
     if (config.needsCode) headers["X-Access-Code"] = store.get("mg.code", "")
     const res = await fetch("/api/jobs", { method: "POST", headers, body: photo })
     const s = await res.json()
@@ -504,6 +564,15 @@ function drawHistory() {
   $("history").hidden = !list.length
 }
 
+for (const b of $("modes").children) {
+  b.addEventListener("click", () => {
+    mode = b.dataset.mode
+    store.set("mg.mode", mode)
+    drawModes()
+  })
+}
+buildQuiz()
+drawModes()
 $("spark").addEventListener("click", () => {
   score++
   if (score > store.get("mg.best", 0)) store.set("mg.best", score)
