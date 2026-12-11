@@ -826,7 +826,12 @@ async function route(request, env) {
   }
 
   if (pathname === "/mcp") return mcpEndpoint(env, request, url)
-  if (pathname === "/api/gallery" && request.method === "GET") return json({ gifs: await listGallery(env, url.origin) })
+  if (pathname === "/api/gallery" && request.method === "GET") {
+    // Public list, read by other sites' pages.
+    const listed = json({ gifs: await listGallery(env, url.origin) })
+    listed.headers.set("Access-Control-Allow-Origin", "*")
+    return listed
+  }
 
   if (pathname === "/api/invites") {
     requireOwner(env, request)
