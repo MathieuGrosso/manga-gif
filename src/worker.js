@@ -759,10 +759,13 @@ async function sharePage(env, id, url) {
   const html = (body, status, head = "") =>
     new Response(
       `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
-        `<title>Manga GIF</title>${head}<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f6efe2;color:#16130f;` +
-        `font-family:system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}img{width:min(512px,100%);border:3px solid #16130f;` +
-        `box-shadow:8px 8px 0 #16130f;display:block;margin:0 auto 18px}h1{font-size:22px;margin:0 0 6px}p{margin:0 0 18px}` +
-        `a{display:inline-block;border:3px solid #16130f;background:#16130f;color:#f6efe2;font-weight:700;padding:10px 16px;text-decoration:none}</style>` +
+        `<title>Manga GIF</title>${head}<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@500;700&display=swap" rel="stylesheet">` +
+        `<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#fcecd2;background-image:radial-gradient(rgba(22,19,15,.13) 1.2px,transparent 1.3px);` +
+        `background-size:9px 9px;color:#16130f;font-family:"Zen Kaku Gothic New",system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}` +
+        `img{width:min(512px,100%);border:3px solid #16130f;box-shadow:8px 8px 0 #16130f;display:block;margin:0 auto 22px;background:#fcecd2}` +
+        `h1{font-family:"Dela Gothic One",sans-serif;font-weight:400;font-size:24px;line-height:1.15;margin:0 0 6px}p{margin:0 0 20px;color:#6d6252;font-weight:500}` +
+        `a{display:inline-block;border:3px solid #16130f;background:#d8321f;color:#fff;font-family:"Dela Gothic One",sans-serif;padding:12px 16px;text-decoration:none;box-shadow:4px 4px 0 #16130f;margin:0 6px 10px}` +
+        `a.ghost{background:#fffaf0;color:#16130f}</style>` +
         `</head><body><main>${body}</main></body></html>`,
       { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
     )
@@ -774,7 +777,7 @@ async function sharePage(env, id, url) {
   const head =
     `<meta property="og:title" content="${title}"><meta property="og:image" content="${gif}">` +
     `<meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image">`
-  return html(`<img src="${gif}" alt="${title}"><h1>${title}</h1><p>${escapeHtml(job.choice?.manga || "")}</p><a href="/">Créer le mien</a>`, 200, head)
+  return html(`<img src="${gif}" alt="${title}"><h1>${title}</h1><p>${escapeHtml(job.choice?.manga || "")}</p><a href="/">Créer le mien</a><a class="ghost" href="/galerie">Voir la galerie</a>`, 200, head)
 }
 
 // ---------- Router ----------

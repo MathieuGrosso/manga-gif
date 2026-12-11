@@ -221,10 +221,10 @@
         <div class="row" id="actions" hidden>
           <a class="btn" id="dl" download>Télécharger</a>
           <button id="share">Partager</button>
+          <button class="ghost" id="gal">Mettre en galerie</button>
           <button class="ghost" id="again">Autre pouvoir</button>
           <button class="ghost" id="newPhoto">Autre photo</button>
         </div>
-        <label class="hint" id="galleryOpt" hidden><input type="checkbox" id="toGallery"> Afficher aussi dans la <a href="/galerie">galerie publique</a> quand je partage</label>
         <p class="hint" id="shareState" hidden></p>
       </div>
 
@@ -310,15 +310,30 @@ function mediaUrl(path, id, download) {
 const shareLink = (id) => `${location.origin}/g/${id}`
 const isShared = (id) => Boolean(store.get("mg.history", []).find((h) => h.id === id)?.shared)
 
-async function setShared(id, shared) {
+const inGallery = (id) => Boolean(store.get("mg.history", []).find((h) => h.id === id)?.gallery)
+
+async function setShared(id, shared, gallery = false) {
   const res = await fetch(`/api/jobs/${id}/share`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Owner-Key": store.get("mg.keys", {})[id] || "" },
-    body: JSON.stringify({ shared, gallery: shared && $("toGallery").checked }),
+    body: JSON.stringify({ shared, gallery }),
   })
   const body = await res.json()
   if (!res.ok) throw new Error(body.error || "Le partage a échoué.")
-  store.set("mg.history", store.get("mg.history", []).map((h) => (h.id === id ? { ...h, shared: body.shared } : h)))
+  store.set("mg.history", store.get("mg.history", []).map((h) => (h.id === id ? { ...h, shared: body.shared, gallery: body.gallery } : h)))
+}
+
+async function toggleGallery(id) {
+  let message
+  try {
+    const add = !inGallery(id)
+    await setShared(id, true, add)
+    message = add ? "Ton GIF est dans la galerie publique." : "Retiré de la galerie. Le lien de partage reste actif."
+  } catch (e) {
+    message = e.message
+  }
+  drawHistory()
+  drawShare(id, message)
 }
 
 async function toggleShare(id) {
@@ -347,7 +362,9 @@ function drawShare(id, message) {
   if (jobId !== id) return
   const mine = Boolean(store.get("mg.keys", {})[id])
   $("share").hidden = !mine
-  $("galleryOpt").hidden = !mine || isShared(id)
+  $("gal").hidden = !mine
+  $("gal").textContent = inGallery(id) ? "Retirer de la galerie" : "Mettre en galerie"
+  $("gal").onclick = () => toggleGallery(id)
   $("share").textContent = isShared(id) ? "Retirer le lien" : "Partager"
   $("share").onclick = () => toggleShare(id)
   const state = message || (isShared(id) ? `Lien public actif : ${shareLink(id)}` : "")
@@ -647,7 +664,7 @@ async function takePhoto(file) {
 
 function remember(s) {
   const list = store.get("mg.history", []).filter((h) => h.id !== s.id)
-  list.unshift({ id: s.id, gif: s.gif, shared: s.shared, label: [s.choice?.personnage, s.choice?.technique].filter(Boolean).join(" · ") })
+  list.unshift({ id: s.id, gif: s.gif, shared: s.shared, gallery: s.gallery, label: [s.choice?.personnage, s.choice?.technique].filter(Boolean).join(" · ") })
   store.set("mg.history", list.slice(0, 12))
   drawHistory()
 }
@@ -679,7 +696,12 @@ function drawHistory() {
       b.className = h.shared ? "" : "ghost"
       b.textContent = h.shared ? "Partagé · retirer" : "Partager"
       b.onclick = () => toggleShare(h.id)
-      item.append(b)
+      const g = document.createElement("button")
+      g.type = "button"
+      g.className = h.gallery ? "" : "ghost"
+      g.textContent = h.gallery ? "En galerie · retirer" : "Mettre en galerie"
+      g.onclick = () => toggleGallery(h.id)
+      item.append(b, g)
     }
     $("strip").append(item)
   }
