@@ -10,6 +10,7 @@
     "run_worker_first": ["/api/*", "/admin/*", "/jobs/*"]
   },
   "kv_namespaces": [{ "binding": "KV", "id": "28b35febe6ed493298750f520dee97a7" }],
-  "vars": { "MAX_PER_DAY": "40", "PUBLIC": "false" },
+  "ai": { "binding": "AI" },
+  "vars": { "MAX_PER_DAY": "40" },
   "observability": { "enabled": true }
 }

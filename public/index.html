@@ -108,6 +108,16 @@
   .code { display: flex; gap: 10px; margin-top: 12px; }
   .code input { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border: var(--line); background: #fff; }
 
+  .guess { margin-top: 16px; border: var(--line); padding: 14px 16px; background: #fff1c9; }
+  .guess .label { font-family: "Dela Gothic One", sans-serif; font-size: 15px; letter-spacing: 0.06em; }
+  .guess .opts { display: grid; gap: 8px; margin-top: 10px; }
+  .guess .opts button { font-family: inherit; font-weight: 700; font-size: 16px; text-align: left; background: var(--card); color: var(--ink); box-shadow: 3px 3px 0 var(--ink); padding: 10px 12px; }
+  .verdict { margin-top: 12px; font-weight: 700; }
+  .game { margin-top: 16px; }
+  .game .head { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; font-weight: 700; }
+  .arena { position: relative; height: 150px; margin-top: 8px; border: var(--line); background: var(--ink); overflow: hidden; touch-action: manipulation; }
+  .arena button { position: absolute; width: 44px; height: 44px; padding: 0; border: 0; box-shadow: none; background: transparent; font-size: 30px; line-height: 44px; color: #ffb38a; transition: left 0.12s, top 0.12s; }
+  .arena button:active { transform: scale(0.8); box-shadow: none; }
   .history { margin-top: 30px; }
   .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; }
   .strip a { display: block; border: var(--line); background: var(--paper); box-shadow: 4px 4px 0 var(--ink); aspect-ratio: 1; overflow: hidden; }
@@ -156,7 +166,11 @@
             <button class="ghost" type="submit">OK</button>
           </form>
         </div>
-        <div class="note info" id="notConnected" hidden>L'app n'est pas encore reliée à Higgsfield. Son propriétaire doit ouvrir <code>/admin/connect</code>.</div>
+        <div class="note info" id="notConnected" hidden>
+          <strong>Dernière étape de mise en route.</strong> L'app doit être reliée à un compte Higgsfield, qui dessinera les GIF. À faire une seule fois.
+          <div class="row"><a class="btn" href="/admin/connect">Connecter Higgsfield</a></div>
+        </div>
+        <div class="note info" id="justConnected" hidden>Higgsfield est relié. Dépose une photo pour essayer.</div>
       </div>
 
       <div id="paneRun" hidden>
@@ -166,11 +180,20 @@
           <li data-step="portrait">Dessin du portrait manga</li>
           <li data-step="gif">Animation de la technique</li>
         </ol>
+        <div class="guess" id="guess" hidden>
+          <div class="label">DEVINE QUI L'APP T'A CHOISI</div>
+          <div class="opts" id="opts"></div>
+        </div>
+        <div class="verdict" id="verdict" hidden></div>
         <div class="choice" id="choice" hidden>
           <div class="label">POUVOIR CHOISI</div>
           <div class="who" id="who"></div>
           <div class="tech" id="tech"></div>
           <div class="why" id="why"></div>
+        </div>
+        <div class="game" id="game" hidden>
+          <div class="head"><span>EN ATTENDANT · attrape les étincelles</span><span id="score"></span></div>
+          <div class="arena" id="arena"><button id="spark" aria-label="Étincelle">✦</button></div>
         </div>
         <p class="hint" id="stay">Tu peux changer d'onglet, la génération continue et reprend ici.</p>
         <div class="row" id="actions" hidden>
@@ -197,7 +220,7 @@
 <script>
 const $ = (id) => document.getElementById(id)
 const ORDER = ["analyse", "portrait", "gif", "done"]
-const EXPECTED_SECONDS = 170
+const EXPECTED_SECONDS = 200
 const store = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch { return fallback } },
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)) } catch {} },
@@ -237,6 +260,7 @@ function fail(message, canRetry) {
 function stopClock() {
   clearInterval(ticker)
   ticker = null
+  stopGame()
 }
 
 function tick() {
@@ -266,7 +290,9 @@ function render(s) {
     $("who").textContent = [s.choice.personnage, s.choice.manga].filter(Boolean).join(" · ")
     $("tech").textContent = s.choice.technique || ""
     $("why").textContent = s.choice.pourquoi || ""
-    $("choice").hidden = false
+    const mustGuess = s.state === "running" && s.options?.length > 1 && !store.get("mg.guessed", []).includes(s.id)
+    if (mustGuess) askGuess(s)
+    else { $("guess").hidden = true; $("choice").hidden = false }
   }
   if (s.gif) setView(s.gif)
   else if (s.portrait) setView(s.portrait)
@@ -289,6 +315,49 @@ function render(s) {
     store.del("mg.active")
     fail(s.error || "La génération a échoué.", true)
   }
+}
+
+function askGuess(s) {
+  if (!$("guess").hidden) return
+  $("opts").replaceChildren()
+  for (const option of s.options) {
+    const b = document.createElement("button")
+    b.type = "button"
+    b.textContent = option
+    b.addEventListener("click", () => {
+      store.set("mg.guessed", [...store.get("mg.guessed", []), s.id].slice(-30))
+      $("verdict").textContent = option === s.answer ? "Bien vu, c'était ça." : "Raté. L'app a choisi autre chose :"
+      $("verdict").hidden = false
+      $("guess").hidden = true
+      $("choice").hidden = false
+    })
+    $("opts").append(b)
+  }
+  $("choice").hidden = true
+  $("guess").hidden = false
+}
+
+let score = 0
+let sparkTimer = null
+function moveSpark() {
+  const arena = $("arena")
+  $("spark").style.left = Math.random() * (arena.clientWidth - 44) + "px"
+  $("spark").style.top = Math.random() * (arena.clientHeight - 44) + "px"
+}
+function showScore() {
+  $("score").textContent = `${score} · record ${store.get("mg.best", 0)}`
+}
+function startGame() {
+  score = 0
+  showScore()
+  $("game").hidden = false
+  moveSpark()
+  clearInterval(sparkTimer)
+  sparkTimer = setInterval(moveSpark, 1100)
+}
+function stopGame() {
+  clearInterval(sparkTimer)
+  $("game").hidden = true
 }
 
 async function pollLoop(id) {
@@ -316,6 +385,8 @@ function begin(startMs) {
   show("run")
   $("runTitle").textContent = "EN COURS"
   $("choice").hidden = true
+  $("guess").hidden = true
+  $("verdict").hidden = true
   $("actions").hidden = true
   $("stay").hidden = false
   $("badge").hidden = false
@@ -325,6 +396,7 @@ function begin(startMs) {
   stopClock()
   tick()
   ticker = setInterval(tick, 1000)
+  startGame()
   document.title = "… Manga GIF"
   for (const li of $("steps").children) li.className = li.dataset.step === "analyse" ? "on" : ""
 }
@@ -370,6 +442,8 @@ function reset() {
   show("idle")
   $("codeBox").hidden = !(config.needsCode && !store.get("mg.code"))
   $("notConnected").hidden = config.connected
+  $("drop").hidden = !config.connected
+  $("justConnected").hidden = !(config.connected && location.hash === "#connecte")
 }
 
 async function shrink(file) {
@@ -430,6 +504,12 @@ function drawHistory() {
   $("history").hidden = !list.length
 }
 
+$("spark").addEventListener("click", () => {
+  score++
+  if (score > store.get("mg.best", 0)) store.set("mg.best", score)
+  showScore()
+  moveSpark()
+})
 $("file").addEventListener("change", (e) => takePhoto(e.target.files[0]))
 $("again").addEventListener("click", launch)
 $("retry").addEventListener("click", launch)

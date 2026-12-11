@@ -16,7 +16,30 @@ const Choice = z.object({
   pourquoi: z.string(),
   portrait_prompt: z.string(),
   gif_prompt: z.string(),
+  leurres: z.array(z.object({ personnage: z.string(), manga: z.string() })).min(2).max(2),
 })
+
+const VISION_MODEL = "@cf/google/gemma-4-26b-a4b-it"
+const CHOICE_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    manga: { type: "string" },
+    personnage: { type: "string" },
+    technique: { type: "string" },
+    pourquoi: { type: "string" },
+    portrait_prompt: { type: "string" },
+    gif_prompt: { type: "string" },
+    leurres: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { personnage: { type: "string" }, manga: { type: "string" } },
+        required: ["personnage", "manga"],
+      },
+    },
+  },
+  required: ["manga", "personnage", "technique", "pourquoi", "portrait_prompt", "gif_prompt", "leurres"],
+}
 
 const CHOOSER_PROMPT = `You design a short looping manga GIF from a photo of a person.
 
@@ -25,6 +48,7 @@ const CHOOSER_PROMPT = `You design a short looping manga GIF from a photo of a p
 3. Fill the fields:
 - manga, personnage, technique: in French, short.
 - pourquoi: one short French sentence on why it fits this person.
+- leurres: exactly 2 OTHER characters (personnage, manga) from other mangas that could plausibly have been picked for this person. They are decoys for a guessing game, so make them credible.
 - portrait_prompt: in English, this template completed:
 "Manga / TV anime portrait of the person in the attached photo. They must be clearly recognizable: keep their real <hair> (NOT the character's hair), their real <eye colour> eyes (NOT the character's eyes), eyebrows, face shape, skin tone and <distinctive details>. Soft shonen TV-anime drawing style, normal head proportions (not chibi), simple rounded manga features, medium round eyes, simple small nose, flat cel colours with a single shadow tone, thin clean ink lines, no blush marks. Do NOT make them more handsome, more chiselled or more realistic. Expression: serious and focused, calm confident look straight at the camera, mouth closed with a very slight determined smirk. Costume only inspired by the character: <their signature clothes and accessories, described generically, without naming the character or the manga>. Head and shoulders, face centred, plain warm cream background, no text, no border."
 - gif_prompt: in English, this template completed:
@@ -261,7 +285,7 @@ class Higgsfield {
 const jobKey = (id) => `job:${id}`
 const saveJob = (env, job) => env.KV.put(jobKey(job.id), JSON.stringify(job), { expirationTtl: JOB_TTL_SECONDS })
 
-async function chooseTechnique(env, photo, mime) {
+async function chooseWithClaude(env, photo, mime, seed) {
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY })
   const response = await client.messages.parse({
     model: "claude-opus-5-5",
@@ -272,16 +296,58 @@ async function chooseTechnique(env, photo, mime) {
         role: "user",
         content: [
           { type: "image", source: { type: "base64", media_type: mime, data: toBase64(photo) } },
-          { type: "text", text: `Variety seed: ${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}.` },
+          { type: "text", text: seed },
         ],
       },
     ],
     output_config: { effort: "low", format: zodOutputFormat(Choice) },
   })
-  if (response.stop_reason === "refusal" || !response.parsed_output) {
-    throw new HttpError(422, "Impossible de lire cette photo. Essaie avec un portrait net, de face.")
+  return response.stop_reason === "refusal" ? null : response.parsed_output
+}
+
+async function chooseWithWorkersAi(env, photo, mime, seed) {
+  const out = await env.AI.run(VISION_MODEL, {
+    messages: [
+      { role: "system", content: CHOOSER_PROMPT },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `${seed} Answer with the JSON object only.` },
+          { type: "image_url", image_url: { url: `data:${mime};base64,${toBase64(photo)}` } },
+        ],
+      },
+    ],
+    response_format: { type: "json_schema", json_schema: CHOICE_JSON_SCHEMA },
+    max_tokens: 2000,
+    temperature: 0.9,
+  })
+  const raw = out?.response ?? out?.choices?.[0]?.message?.content ?? out
+  const value = typeof raw === "string" ? JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)) : raw
+  const parsed = Choice.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
+async function chooseTechnique(env, photo, mime) {
+  const seed = `Variety seed: ${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}.`
+  let choice = null
+  try {
+    choice = env.ANTHROPIC_API_KEY
+      ? await chooseWithClaude(env, photo, mime, seed)
+      : await chooseWithWorkersAi(env, photo, mime, seed)
+  } catch (e) {
+    console.error("chooser failed", e)
   }
-  return response.parsed_output
+  if (!choice) throw new HttpError(422, "Impossible de lire cette photo. Essaie avec un portrait net, de face.")
+  return choice
+}
+
+function shuffled(list) {
+  const out = [...list]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1)
+    ;[out[i], out[j]] = [out[j], out[i]]
+  }
+  return out
 }
 
 async function underDailyCap(env) {
@@ -309,6 +375,8 @@ async function createJob(env, request) {
     startedAt: Date.now(),
     mime,
     choice: { manga: choice.manga, personnage: choice.personnage, technique: choice.technique, pourquoi: choice.pourquoi },
+    options: shuffled([choice, ...choice.leurres].map((c) => `${c.personnage} · ${c.manga}`)),
+    answer: `${choice.personnage} · ${choice.manga}`,
     portraitPrompt: choice.portrait_prompt,
     gifPrompt: choice.gif_prompt,
   }
@@ -373,6 +441,8 @@ function publicStatus(job) {
     state: job.state,
     step,
     choice: job.choice,
+    options: job.options || null,
+    answer: job.answer || null,
     portrait: job.portraitUrl ? `/jobs/${job.id}/portrait.png` : null,
     gif: job.gifUrl ? `/jobs/${job.id}/result.gif` : null,
     error: job.error || null,
@@ -417,21 +487,21 @@ async function route(request, env) {
   const code = env.ACCESS_CODE
 
   if (pathname === "/api/config") {
-    return json({ needsCode: env.PUBLIC !== "true", connected: Boolean(await env.KV.get("oauth:tokens")) })
+    return json({ needsCode: Boolean(code), connected: Boolean(await env.KV.get("oauth:tokens")) })
   }
 
   if (pathname === "/admin/connect") {
-    if (!code) throw new HttpError(503, "ACCESS_CODE n'est pas configuré.")
-    if (!sameCode(url.searchParams.get("code") || "", code)) throw new HttpError(401, "Code d'accès incorrect.")
+    // First connection is open; replacing an existing one needs the access code.
+    if (await env.KV.get("oauth:tokens")) {
+      if (!code) throw new HttpError(403, "Déjà relié à Higgsfield. Configure ACCESS_CODE pour changer de compte.")
+      if (!sameCode(url.searchParams.get("code") || "", code)) throw new HttpError(401, "Code d'accès incorrect.")
+    }
     return startConnect(env, url)
   }
   if (pathname === "/admin/callback") return finishConnect(env, url)
 
   if (pathname === "/api/jobs" && request.method === "POST") {
-    if (env.PUBLIC !== "true") {
-      if (!code) throw new HttpError(503, "ACCESS_CODE n'est pas configuré.")
-      if (!sameCode(request.headers.get("X-Access-Code") || "", code)) throw new HttpError(401, "Code d'accès incorrect.")
-    }
+    if (code && !sameCode(request.headers.get("X-Access-Code") || "", code)) throw new HttpError(401, "Code d'accès incorrect.")
     return json(publicStatus(await createJob(env, request)), 201)
   }
 

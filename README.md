@@ -9,7 +9,7 @@ server) draws the portrait and the GIF.
 ## How it works
 
 1. The browser shrinks the photo and posts it to `POST /api/jobs`.
-2. The Worker asks Claude for `{manga, character, technique, why, portrait prompt, GIF prompt}`.
+2. The Worker asks a vision model (Workers AI, or Claude when a key is set) for `{manga, character, technique, why, portrait prompt, GIF prompt}`.
 3. The browser polls `GET /api/jobs/:id`. Each poll moves the job one step: upload the photo to Higgsfield,
    wait for the portrait, start the GIF, wait for the GIF. State lives in KV.
 4. `/jobs/:id/portrait.png` and `/jobs/:id/result.gif` proxy the results.
@@ -22,15 +22,20 @@ The Worker talks to `https://mcp.higgsfield.ai/mcp` as an MCP client. The owner 
 ```bash
 npm install
 npx wrangler kv namespace create manga-gif   # put the id in wrangler.jsonc
-npx wrangler secret put ANTHROPIC_API_KEY
-npx wrangler secret put ACCESS_CODE          # shared code the page asks for
 npx wrangler deploy
 ```
 
-Then open `https://<your-worker>/admin/connect?code=<ACCESS_CODE>` once and sign in to Higgsfield.
+Then open the page and click **Connecter Higgsfield** once. That is the whole setup.
 
-Settings in `wrangler.jsonc`: `MAX_PER_DAY` caps generations per day; `PUBLIC: "true"` removes the access code
-on the page (anyone with the link then spends your credits).
+Optional:
+
+- `npx wrangler secret put ANTHROPIC_API_KEY`: Claude picks the character instead of the Workers AI vision
+  model (better picks, a few cents per GIF).
+- `npx wrangler secret put ACCESS_CODE`: the page asks for this code before generating, and replacing the
+  linked Higgsfield account requires it.
+- `MAX_PER_DAY` in `wrangler.jsonc` caps generations per day.
+
+While the GIF renders, the page offers two small games: guess which character was picked, and catch the sparks.
 
 ## Run it on your own machine instead
 
