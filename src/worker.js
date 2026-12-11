@@ -466,6 +466,14 @@ async function underDailyCap(env, ip) {
   return takeSlot(env, "all", Number(env.MAX_PER_DAY || 40))
 }
 
+function authorOf(request) {
+  try {
+    return decodeURIComponent(request.headers.get("X-Author") || "").replace(/\s+/g, " ").trim().slice(0, 40)
+  } catch {
+    return ""
+  }
+}
+
 async function createJob(env, request, ip) {
   const mime = (request.headers.get("Content-Type") || "").split(";")[0]
   if (!MIME[mime]) throw new HttpError(415, "Envoie une photo JPEG, PNG ou WebP.")
@@ -482,6 +490,7 @@ async function createJob(env, request, ip) {
     startedAt: Date.now(),
     mime,
     ownerKey: randomId(16),
+    author: authorOf(request),
     shared: false,
     choice: { manga: choice.manga, personnage: choice.personnage, technique: choice.technique, pourquoi: choice.pourquoi },
     options: shuffled([choice, ...choice.leurres].map((c) => `${c.personnage} · ${c.manga}`)),
@@ -559,6 +568,7 @@ function publicStatus(job) {
     error: job.error || null,
     shared: Boolean(job.shared),
     gallery: Boolean(job.galleryKey),
+    author: job.author || "",
     seconds: Math.round(((job.finishedAt || Date.now()) - job.startedAt) / 1000),
   }
 }
@@ -621,6 +631,7 @@ async function setShared(env, id, request) {
 
 const galleryEntry = (job) => ({
   id: job.id,
+  author: job.author || "",
   personnage: (job.choice?.personnage || "").slice(0, 80),
   manga: (job.choice?.manga || "").slice(0, 80),
   technique: (job.choice?.technique || "").slice(0, 80),
@@ -644,6 +655,7 @@ const MCP_TOOLS = [
         photo_url: { type: "string", description: "Public https URL of a JPEG, PNG or WebP portrait (max 4 MB)." },
         photo_base64: { type: "string", description: "The photo as base64, when there is no URL. Give mime_type with it." },
         mime_type: { type: "string", enum: Object.keys(MIME) },
+        author: { type: "string", description: "Name shown with the GIF on its share page and in the gallery (max 40 characters)." },
         mode: { type: "string", enum: ["auto", "mashup"], description: "mashup crosses two mangas: one character's costume, another's technique." },
       },
     },
@@ -676,6 +688,7 @@ function mcpStatus(status, key, origin) {
     state: status.state,
     step: status.step,
     character: status.choice,
+    author: status.author,
     error: status.error,
     shared: status.shared,
     gif_url: withKey(status.gif),
@@ -704,7 +717,7 @@ async function mcpCall(env, request, name, args, origin) {
     const refund = await takeAccess(env, token)
     try {
       const { bytes, mime } = await mcpPhoto(args)
-      const inner = new Request(`${origin}/api/jobs`, { method: "POST", headers: { "Content-Type": mime, "X-Mode": args.mode || "auto" }, body: bytes })
+      const inner = new Request(`${origin}/api/jobs`, { method: "POST", headers: { "Content-Type": mime, "X-Mode": args.mode || "auto", "X-Author": encodeURIComponent(args.author || "") }, body: bytes })
       const job = await createJob(env, inner, ip)
       return { ...mcpStatus(publicStatus(job), job.ownerKey, origin), key: job.ownerKey, next: "Call get_manga_gif with id and key every 10 seconds until state is done." }
     } catch (e) {
@@ -777,7 +790,7 @@ async function sharePage(env, id, url) {
   const head =
     `<meta property="og:title" content="${title}"><meta property="og:image" content="${gif}">` +
     `<meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image">`
-  return html(`<img src="${gif}" alt="${title}"><h1>${title}</h1><p>${escapeHtml(job.choice?.manga || "")}</p><a href="/">Créer le mien</a><a class="ghost" href="/galerie">Voir la galerie</a>`, 200, head)
+  return html(`<img src="${gif}" alt="${title}"><h1>${title}</h1><p>${escapeHtml([job.choice?.manga, job.author && `par ${job.author}`].filter(Boolean).join(" · "))}</p><a href="/">Créer le mien</a><a class="ghost" href="/galerie">Voir la galerie</a>`, 200, head)
 }
 
 // ---------- Router ----------
