@@ -115,9 +115,14 @@
   .verdict { margin-top: 12px; font-weight: 700; }
   .game { margin-top: 16px; }
   .game .head { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; font-weight: 700; }
-  .arena { position: relative; height: 150px; margin-top: 8px; border: var(--line); background: var(--ink); overflow: hidden; touch-action: manipulation; }
-  .arena button { position: absolute; width: 44px; height: 44px; padding: 0; border: 0; box-shadow: none; background: transparent; font-size: 30px; line-height: 44px; color: #ffb38a; transition: left 0.12s, top 0.12s; }
-  .arena button:active { transform: scale(0.8); box-shadow: none; }
+  .arena { position: relative; height: 230px; margin-top: 8px; border: var(--line); background: var(--ink); background-image: linear-gradient(rgba(252, 236, 210, 0.07) 1px, transparent 1px), linear-gradient(90deg, rgba(252, 236, 210, 0.07) 1px, transparent 1px); background-size: 28px 28px; overflow: hidden; touch-action: manipulation; cursor: crosshair; user-select: none; }
+  .arena button { position: absolute; width: 46px; height: 46px; padding: 0; border: 3px solid var(--red); border-radius: 50%; box-shadow: none; background: radial-gradient(circle, #fff 0 5px, var(--red) 6px 9px, rgba(216, 50, 31, 0.25) 10px); cursor: crosshair; animation: shrink var(--life, 1400ms) linear forwards; }
+  .arena button:active { box-shadow: none; }
+  @keyframes shrink { to { transform: scale(0.35); } }
+  .arena .pop { position: absolute; font-family: "Dela Gothic One", sans-serif; font-size: 13px; color: var(--paper); pointer-events: none; animation: pop 0.6s ease-out forwards; }
+  .arena .pop.head { color: #ffb38a; }
+  @keyframes pop { to { transform: translateY(-22px); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .arena button { animation-duration: 3s; } }
   .modes { margin-top: 18px; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
   .chips button { font-family: inherit; font-weight: 700; font-size: 15px; padding: 7px 11px; background: var(--card); color: var(--ink); box-shadow: 3px 3px 0 var(--ink); }
@@ -207,8 +212,8 @@
           <div class="why" id="why"></div>
         </div>
         <div class="game" id="game" hidden>
-          <div class="head"><span>EN ATTENDANT · attrape les étincelles</span><span id="score"></span></div>
-          <div class="arena" id="arena"><button id="spark" aria-label="Étincelle">✦</button></div>
+          <div class="head"><span>EN ATTENDANT · entraînement de visée</span><span id="score"></span></div>
+          <div class="arena" id="arena"><button id="spark" type="button" aria-label="Cible"></button></div>
         </div>
         <p class="hint" id="stay">Tu peux changer d'onglet, la génération continue et reprend ici.</p>
         <div class="row" id="actions" hidden>
@@ -235,7 +240,7 @@
 <script>
 const $ = (id) => document.getElementById(id)
 const ORDER = ["analyse", "portrait", "gif", "done"]
-const EXPECTED_SECONDS = 200
+const EXPECTED_SECONDS = 180
 const store = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch { return fallback } },
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)) } catch {} },
@@ -397,25 +402,66 @@ function buildQuiz() {
 }
 
 let score = 0
+let shots = 0
+let hits = 0
+let streak = 0
+let life = 1400
 let sparkTimer = null
 function moveSpark() {
   const arena = $("arena")
-  $("spark").style.left = Math.random() * (arena.clientWidth - 44) + "px"
-  $("spark").style.top = Math.random() * (arena.clientHeight - 44) + "px"
+  const spark = $("spark")
+  spark.style.left = Math.random() * (arena.clientWidth - 52) + "px"
+  spark.style.top = Math.random() * (arena.clientHeight - 52) + "px"
+  spark.style.setProperty("--life", life + "ms")
+  spark.style.animation = "none"
+  void spark.offsetWidth
+  spark.style.animation = ""
+  clearTimeout(sparkTimer)
+  sparkTimer = setTimeout(() => { streak = 0; showScore(); moveSpark() }, life)
 }
 function showScore() {
-  $("score").textContent = `${score} · record ${store.get("mg.best", 0)}`
+  const acc = shots ? Math.round((hits / shots) * 100) : 100
+  $("score").textContent = `${score} pts · ${acc} % · série ${streak} · record ${store.get("mg.best", 0)}`
+}
+function pop(x, y, text, head) {
+  const el = document.createElement("span")
+  el.className = head ? "pop head" : "pop"
+  el.textContent = text
+  el.style.left = x + "px"
+  el.style.top = y + "px"
+  $("arena").append(el)
+  setTimeout(() => el.remove(), 600)
+}
+function shoot(e) {
+  const arena = $("arena").getBoundingClientRect()
+  const x = e.clientX - arena.left
+  const y = e.clientY - arena.top
+  shots++
+  if (e.target.id === "spark") {
+    const t = e.target.getBoundingClientRect()
+    const head = Math.hypot(e.clientX - (t.left + t.width / 2), e.clientY - (t.top + t.height / 2)) < t.width * 0.2
+    hits++
+    streak++
+    score += (head ? 3 : 1) * (streak >= 5 ? 2 : 1)
+    life = Math.max(650, life - 25)
+    if (score > store.get("mg.best", 0)) store.set("mg.best", score)
+    pop(x, y - 10, head ? "TÊTE +3" : "+1", head)
+    moveSpark()
+  } else {
+    streak = 0
+    pop(x, y - 10, "raté")
+  }
+  showScore()
 }
 function startGame() {
-  score = 0
+  score = shots = hits = streak = 0
+  life = 1400
   showScore()
   $("game").hidden = false
   moveSpark()
-  clearInterval(sparkTimer)
-  sparkTimer = setInterval(moveSpark, 1100)
 }
 function stopGame() {
-  clearInterval(sparkTimer)
+  clearTimeout(sparkTimer)
   $("game").hidden = true
 }
 
@@ -573,12 +619,7 @@ for (const b of $("modes").children) {
 }
 buildQuiz()
 drawModes()
-$("spark").addEventListener("click", () => {
-  score++
-  if (score > store.get("mg.best", 0)) store.set("mg.best", score)
-  showScore()
-  moveSpark()
-})
+$("arena").addEventListener("pointerdown", shoot)
 $("file").addEventListener("change", (e) => takePhoto(e.target.files[0]))
 $("again").addEventListener("click", launch)
 $("retry").addEventListener("click", launch)

@@ -306,7 +306,7 @@ async function chooseWithClaude(env, photo, mime, seed) {
 }
 
 async function chooseWithWorkersAi(env, photo, mime, seed) {
-  const out = await env.AI.run(VISION_MODEL, {
+  const out = await env.AI.run(env.VISION_MODEL || VISION_MODEL, {
     messages: [
       { role: "system", content: CHOOSER_PROMPT },
       {
