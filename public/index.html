@@ -167,8 +167,8 @@
       <div id="paneIdle">
         <h2>COMMENT ÇA MARCHE</h2>
         <ol class="how">
-          <li>Dépose un portrait net, de face. La génération démarre toute seule.</li>
-          <li>L'app regarde la personne et choisit son manga et son pouvoir.</li>
+          <li>Dépose un portrait net, de face. L'analyse démarre toute seule.</li>
+          <li>L'app propose un personnage et son pouvoir. Tu valides ou tu en redemandes un autre.</li>
           <li>En 2 à 4 minutes, tu récupères un GIF à télécharger.</li>
         </ol>
         <div class="modes">
@@ -221,6 +221,13 @@
         <div class="game" id="game" hidden>
           <div class="head"><span>EN ATTENDANT · entraînement de visée</span><span id="score"></span></div>
           <div class="arena" id="arena"><button id="spark" type="button" aria-label="Cible"></button></div>
+        </div>
+        <div id="proposal" hidden>
+          <p class="hint">Rien n'est encore dessiné. Le rendu démarre quand tu valides.</p>
+          <div class="row">
+            <button id="go">Lancer le GIF</button>
+            <button class="ghost" id="reroll">Autre personnage</button>
+          </div>
         </div>
         <p class="hint" id="stay">Tu peux changer d'onglet, la génération continue et reprend ici.</p>
         <div class="row" id="actions" hidden>
@@ -384,11 +391,71 @@ function setView(src, dim) {
   view.hidden = false
 }
 
+let lastStatus = null
+const ownerHeaders = (id) => ({ "X-Owner-Key": store.get("mg.keys", {})[id] || "" })
+
+function renderProposal(s) {
+  stopClock()
+  $("stage").classList.remove("busy")
+  $("progress").hidden = true
+  $("stay").hidden = true
+  $("runTitle").textContent = "TON PERSONNAGE"
+  $("badge").textContent = "À toi de décider"
+  $("proposal").hidden = !$("guess").hidden
+  $("go").disabled = $("reroll").disabled = false
+  $("reroll").hidden = !s.rerollsLeft
+  $("reroll").textContent = `Autre personnage (${s.rerollsLeft})`
+  document.title = "? Manga GIF"
+}
+
+function resumeRender() {
+  $("proposal").hidden = true
+  $("runTitle").textContent = "EN COURS"
+  $("stay").hidden = false
+  $("progress").hidden = false
+  $("stage").classList.add("busy")
+  startedAt = Date.now() - 70000
+  tick()
+  ticker = setInterval(tick, 1000)
+  startGame()
+  document.title = "… Manga GIF"
+}
+
+async function decide(action) {
+  const id = jobId
+  $("go").disabled = $("reroll").disabled = true
+  if (action === "reroll") {
+    $("stage").classList.add("busy")
+    $("badge").textContent = "Nouveau tirage, environ une minute"
+  }
+  try {
+    const res = await fetch(`/api/jobs/${id}/${action}`, { method: "POST", headers: ownerHeaders(id) })
+    const s = await res.json()
+    if (!res.ok) throw new Error(s.error || "Ça n'a pas marché, réessaie.")
+    if (jobId !== id) return
+    if (action === "reroll") {
+      store.set("mg.guessed", store.get("mg.guessed", []).filter((g) => g !== id))
+      $("verdict").hidden = true
+    } else {
+      resumeRender()
+      pollLoop(id)
+    }
+    render(s)
+  } catch (e) {
+    if (jobId !== id) return
+    $("stage").classList.remove("busy")
+    $("go").disabled = $("reroll").disabled = false
+    $("verdict").textContent = e.message
+    $("verdict").hidden = false
+  }
+}
+
 function render(s) {
-  const at = ORDER.indexOf(s.step)
+  lastStatus = s
+  const at = s.step === "choix" ? 1 : ORDER.indexOf(s.step)
   for (const li of $("steps").children) {
     const i = ORDER.indexOf(li.dataset.step)
-    li.className = i < at ? "ok" : i === at && s.state === "running" ? "on" : ""
+    li.className = i < at ? "ok" : i === at && s.state === "running" && s.step !== "choix" ? "on" : ""
   }
   if (s.choice) {
     $("who").textContent = [s.choice.personnage, s.choice.manga].filter(Boolean).join(" · ")
@@ -401,6 +468,8 @@ function render(s) {
   if (s.gif) setView(mediaUrl(s.gif, s.id))
   else if (s.portrait) setView(mediaUrl(s.portrait, s.id))
   $("badge").textContent = s.step === "gif" ? "Portrait prêt, animation en cours" : "Création en cours"
+  if (s.step === "choix") renderProposal(s)
+  else $("proposal").hidden = true
 
   if (s.state === "done") {
     stopClock()
@@ -435,6 +504,7 @@ function askGuess(s) {
       $("verdict").hidden = false
       $("guess").hidden = true
       $("choice").hidden = false
+      if (lastStatus?.step === "choix") renderProposal(lastStatus)
     })
     $("opts").append(b)
   }
@@ -563,7 +633,7 @@ async function pollLoop(id) {
       const s = await res.json()
       misses = 0
       render(s)
-      if (s.state !== "running") break
+      if (s.state !== "running" || s.step === "choix") break
     } catch {
       if (++misses > 8) { fail("Connexion perdue. Recharge la page pour reprendre.", false); break }
     }
@@ -578,6 +648,7 @@ function begin(startMs) {
   $("guess").hidden = true
   $("verdict").hidden = true
   $("actions").hidden = true
+  $("proposal").hidden = true
   $("stay").hidden = false
   $("badge").hidden = false
   $("badge").textContent = "Lecture de la photo"
@@ -723,6 +794,8 @@ for (const b of $("modes").children) {
 $("author").value = store.get("mg.author", "")
 $("author").addEventListener("input", () => store.set("mg.author", $("author").value))
 buildQuiz()
+$("go").addEventListener("click", () => decide("confirm"))
+$("reroll").addEventListener("click", () => decide("reroll"))
 drawModes()
 $("arena").addEventListener("pointerdown", shoot)
 $("file").addEventListener("change", (e) => takePhoto(e.target.files[0]))

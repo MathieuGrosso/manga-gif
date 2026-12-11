@@ -349,8 +349,8 @@ function modeBrief(request) {
   return ""
 }
 
-async function chooseTechnique(env, photo, mime, request) {
-  const seed = `Variety seed: ${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}. ${modeBrief(request)}`
+async function chooseTechnique(env, photo, mime, brief) {
+  const seed = `Variety seed: ${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}. ${brief}`
   const run = env.ANTHROPIC_API_KEY ? chooseWithClaude : chooseWithWorkersAi
   let choice = null
   for (let attempt = 0; attempt < 2 && !choice; attempt++) {
@@ -474,6 +474,45 @@ function authorOf(request) {
   }
 }
 
+const MAX_REROLLS = 3
+
+const picked = (choice) => ({
+  choice: { manga: choice.manga, personnage: choice.personnage, technique: choice.technique, pourquoi: choice.pourquoi },
+  options: shuffled([choice, ...choice.leurres].map((c) => `${c.personnage} · ${c.manga}`)),
+  answer: `${choice.personnage} · ${choice.manga}`,
+  portraitPrompt: choice.portrait_prompt,
+  gifPrompt: choice.gif_prompt,
+})
+
+async function ownedProposal(env, id, request) {
+  const job = await env.KV.get(jobKey(id), "json")
+  if (!job) throw new HttpError(404, "Génération introuvable.")
+  if (!job.ownerKey || !sameCode(request.headers.get("X-Owner-Key") || "", job.ownerKey)) throw new HttpError(403, "Ce GIF n'est pas le tien.")
+  if (job.stage !== "proposal") throw new HttpError(409, "Le rendu est déjà lancé.")
+  return job
+}
+
+async function confirmJob(env, id, request) {
+  const job = await ownedProposal(env, id, request)
+  job.stage = "upload"
+  job.startedAt = Date.now()
+  await saveJob(env, job)
+  return publicStatus(job)
+}
+
+async function rerollJob(env, id, request) {
+  const job = await ownedProposal(env, id, request)
+  if (!job.rerollsLeft) throw new HttpError(429, "Plus de tirage pour cette photo : lance le GIF ou change de photo.")
+  const photo = await env.KV.get(`photo:${job.id}`, "arrayBuffer")
+  if (!photo) throw new HttpError(410, "La photo a expiré, redépose-la.")
+  job.seen = [...(job.seen || []), job.answer]
+  const brief = `${job.brief || ""} Already proposed and refused, pick someone clearly different: ${job.seen.join("; ")}.`
+  Object.assign(job, picked(await chooseTechnique(env, photo, job.mime, brief)))
+  job.rerollsLeft -= 1
+  await saveJob(env, job)
+  return publicStatus(job)
+}
+
 async function createJob(env, request, ip) {
   const mime = (request.headers.get("Content-Type") || "").split(";")[0]
   if (!MIME[mime]) throw new HttpError(415, "Envoie une photo JPEG, PNG ou WebP.")
@@ -482,21 +521,21 @@ async function createJob(env, request, ip) {
   if (!(await env.KV.get("oauth:tokens"))) throw new HttpError(503, "L'app n'est pas encore reliée à Higgsfield.")
   if (!(await underDailyCap(env, ip))) throw new HttpError(429, "Limite du jour atteinte, reviens demain.")
 
-  const choice = await chooseTechnique(env, photo, mime, request)
+  const brief = modeBrief(request)
+  const choice = await chooseTechnique(env, photo, mime, brief)
   const job = {
     id: randomId(6),
     state: "running",
-    stage: "upload",
+    // The render is what spends credits: a person gets to accept or redraw the pick first.
+    stage: request.headers.get("X-Auto") === "1" ? "upload" : "proposal",
+    brief,
+    rerollsLeft: MAX_REROLLS,
     startedAt: Date.now(),
     mime,
     ownerKey: randomId(16),
     author: authorOf(request),
     shared: false,
-    choice: { manga: choice.manga, personnage: choice.personnage, technique: choice.technique, pourquoi: choice.pourquoi },
-    options: shuffled([choice, ...choice.leurres].map((c) => `${c.personnage} · ${c.manga}`)),
-    answer: `${choice.personnage} · ${choice.manga}`,
-    portraitPrompt: choice.portrait_prompt,
-    gifPrompt: choice.gif_prompt,
+    ...picked(choice),
   }
   await env.KV.put(`photo:${job.id}`, photo, { expirationTtl: 3600 })
   await saveJob(env, job)
@@ -555,7 +594,7 @@ async function advance(env, job) {
 }
 
 function publicStatus(job) {
-  const step = { upload: "portrait", portrait: "portrait", gif: "gif", done: "done" }[job.stage]
+  const step = { proposal: "choix", upload: "portrait", portrait: "portrait", gif: "gif", done: "done" }[job.stage]
   return {
     id: job.id,
     state: job.state,
@@ -569,6 +608,7 @@ function publicStatus(job) {
     shared: Boolean(job.shared),
     gallery: Boolean(job.galleryKey),
     author: job.author || "",
+    rerollsLeft: job.rerollsLeft || 0,
     seconds: Math.round(((job.finishedAt || Date.now()) - job.startedAt) / 1000),
   }
 }
@@ -576,7 +616,7 @@ function publicStatus(job) {
 async function pollJob(env, id) {
   const job = await env.KV.get(jobKey(id), "json")
   if (!job) throw new HttpError(404, "Génération introuvable.")
-  if (job.state !== "running") return publicStatus(job)
+  if (job.state !== "running" || job.stage === "proposal") return publicStatus(job)
   try {
     await advance(env, job)
   } catch (e) {
@@ -717,7 +757,7 @@ async function mcpCall(env, request, name, args, origin) {
     const refund = await takeAccess(env, token)
     try {
       const { bytes, mime } = await mcpPhoto(args)
-      const inner = new Request(`${origin}/api/jobs`, { method: "POST", headers: { "Content-Type": mime, "X-Mode": args.mode || "auto", "X-Author": encodeURIComponent(args.author || "") }, body: bytes })
+      const inner = new Request(`${origin}/api/jobs`, { method: "POST", headers: { "Content-Type": mime, "X-Mode": args.mode || "auto", "X-Auto": "1", "X-Author": encodeURIComponent(args.author || "") }, body: bytes })
       const job = await createJob(env, inner, ip)
       return { ...mcpStatus(publicStatus(job), job.ownerKey, origin), key: job.ownerKey, next: "Call get_manga_gif with id and key every 10 seconds until state is done." }
     } catch (e) {
@@ -850,6 +890,11 @@ async function route(request, env) {
 
   const media = pathname.match(/^\/jobs\/([a-f0-9]{12})\/(portrait\.png|result\.gif)$/)
   if (media && request.method === "GET") return serveMedia(env, media[1], media[2], url)
+
+  const decide = pathname.match(/^\/api\/jobs\/([a-f0-9]{12})\/(confirm|reroll)$/)
+  if (decide && request.method === "POST") {
+    return json(await (decide[2] === "confirm" ? confirmJob : rerollJob)(env, decide[1], request))
+  }
 
   const share = pathname.match(/^\/api\/jobs\/([a-f0-9]{12})\/share$/)
   if (share && request.method === "POST") return json(await setShared(env, share[1], request))
